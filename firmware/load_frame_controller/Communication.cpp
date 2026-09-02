@@ -7,7 +7,7 @@
 
 /*
  * ============================================================
- * PARAMETERIZED STEP COMMAND
+ * STEP COMMAND
  * ============================================================
  *
  * Format:
@@ -20,6 +20,9 @@
  * STEP,1,2000,REV
  * STEP,2,500,FWD
  * STEP,2,500,REV
+ *
+ * Motion is scheduled through startMotion() and is therefore
+ * non-blocking.
  */
 
 static void processStepCommand(
@@ -27,7 +30,7 @@ static void processStepCommand(
 )
 {
     /*
-     * Locate command separators.
+     * Locate separators.
      */
 
     int comma1 =
@@ -45,6 +48,7 @@ static void processStepCommand(
             comma2 + 1
         );
 
+
     if (
         comma1 < 0 ||
         comma2 < 0 ||
@@ -58,8 +62,9 @@ static void processStepCommand(
         return;
     }
 
+
     /*
-     * Extract parameters.
+     * Extract fields.
      */
 
     String axisString =
@@ -68,27 +73,36 @@ static void processStepCommand(
             comma2
         );
 
+
     String stepsString =
         command.substring(
             comma2 + 1,
             comma3
         );
 
+
     String directionString =
         command.substring(
             comma3 + 1
         );
 
+
     axisString.trim();
+
     stepsString.trim();
+
     directionString.trim();
 
+    directionString.toUpperCase();
+
+
     /*
-     * Axis
+     * Validate axis.
      */
 
     int axis =
         axisString.toInt();
+
 
     if (
         axis != 1 &&
@@ -102,14 +116,18 @@ static void processStepCommand(
         return;
     }
 
+
     /*
-     * Steps
+     * Validate step count.
      */
 
     long requestedSteps =
         stepsString.toInt();
 
-    if (requestedSteps <= 0)
+
+    if (
+        requestedSteps <= 0
+    )
     {
         Serial.println(
             "ERROR:INVALID_STEPS"
@@ -118,11 +136,13 @@ static void processStepCommand(
         return;
     }
 
+
     if (
         static_cast<unsigned long>(
             requestedSteps
         )
-        > MAX_MANUAL_STEPS
+        >
+        MAX_MANUAL_STEPS
     )
     {
         Serial.println(
@@ -132,21 +152,25 @@ static void processStepCommand(
         return;
     }
 
+
     /*
-     * Direction
+     * Validate direction.
      */
 
     bool forward;
 
+
     if (
-        directionString == "FWD"
+        directionString ==
+        "FWD"
     )
     {
         forward = true;
     }
 
     else if (
-        directionString == "REV"
+        directionString ==
+        "REV"
     )
     {
         forward = false;
@@ -161,8 +185,9 @@ static void processStepCommand(
         return;
     }
 
+
     /*
-     * Motor must already be enabled.
+     * Drivers must already be enabled.
      */
 
     if (!motorsEnabled())
@@ -174,12 +199,33 @@ static void processStepCommand(
         return;
     }
 
+
     /*
-     * Execute move.
+     * Do not overwrite an active movement on this axis.
+     */
+
+    if (
+        axisMotionActive(
+            static_cast<uint8_t>(
+                axis
+            )
+        )
+    )
+    {
+        Serial.println(
+            "ERROR:AXIS_BUSY"
+        );
+
+        return;
+    }
+
+
+    /*
+     * Schedule non-blocking motion.
      */
 
     bool success =
-        stepMotor(
+        startMotion(
             static_cast<uint8_t>(
                 axis
             ),
@@ -188,6 +234,7 @@ static void processStepCommand(
             ),
             forward
         );
+
 
     if (!success)
     {
@@ -198,6 +245,7 @@ static void processStepCommand(
         return;
     }
 
+
     /*
      * Confirmation.
      */
@@ -206,24 +254,227 @@ static void processStepCommand(
         "OK:STEP,AXIS="
     );
 
-    Serial.print(axis);
+
+    Serial.print(
+        axis
+    );
+
 
     Serial.print(
         ",STEPS="
     );
 
+
     Serial.print(
         requestedSteps
     );
+
 
     Serial.print(
         ",DIR="
     );
 
-    Serial.println(
+
+    Serial.print(
         forward
             ? "FWD"
             : "REV"
+    );
+
+
+    Serial.print(
+        ",SPS="
+    );
+
+
+    Serial.println(
+        getMotorStepFrequency(
+            static_cast<uint8_t>(
+                axis
+            )
+        )
+    );
+}
+
+
+/*
+ * ============================================================
+ * SPEED COMMAND
+ * ============================================================
+ *
+ * Format:
+ *
+ * SPEED,<axis>,<steps_per_second>
+ *
+ * Examples:
+ *
+ * SPEED,1,500
+ * SPEED,2,2000
+ */
+
+static void processSpeedCommand(
+    const String &command
+)
+{
+    /*
+     * Locate separators.
+     */
+
+    int comma1 =
+        command.indexOf(',');
+
+
+    int comma2 =
+        command.indexOf(
+            ',',
+            comma1 + 1
+        );
+
+
+    if (
+        comma1 < 0 ||
+        comma2 < 0
+    )
+    {
+        Serial.println(
+            "ERROR:SPEED_FORMAT"
+        );
+
+        return;
+    }
+
+
+    /*
+     * Extract fields.
+     */
+
+    String axisString =
+        command.substring(
+            comma1 + 1,
+            comma2
+        );
+
+
+    String speedString =
+        command.substring(
+            comma2 + 1
+        );
+
+
+    axisString.trim();
+
+    speedString.trim();
+
+
+    /*
+     * Validate axis.
+     */
+
+    int axis =
+        axisString.toInt();
+
+
+    if (
+        axis != 1 &&
+        axis != 2
+    )
+    {
+        Serial.println(
+            "ERROR:INVALID_AXIS"
+        );
+
+        return;
+    }
+
+
+    /*
+     * Validate requested SPS.
+     */
+
+    long requestedSpeed =
+        speedString.toInt();
+
+
+    if (
+        requestedSpeed <= 0
+    )
+    {
+        Serial.println(
+            "ERROR:INVALID_SPEED"
+        );
+
+        return;
+    }
+
+
+    if (
+        static_cast<unsigned long>(
+            requestedSpeed
+        )
+        <
+        MIN_STEP_SPS
+        ||
+        static_cast<unsigned long>(
+            requestedSpeed
+        )
+        >
+        MAX_STEP_SPS
+    )
+    {
+        Serial.println(
+            "ERROR:SPEED_LIMIT"
+        );
+
+        return;
+    }
+
+
+    /*
+     * Apply speed.
+     */
+
+    bool success =
+        setMotorStepFrequency(
+            static_cast<uint8_t>(
+                axis
+            ),
+            static_cast<unsigned long>(
+                requestedSpeed
+            )
+        );
+
+
+    if (!success)
+    {
+        Serial.println(
+            "ERROR:SPEED_FAILED"
+        );
+
+        return;
+    }
+
+
+    /*
+     * Confirmation.
+     */
+
+    Serial.print(
+        "OK:SPEED,AXIS="
+    );
+
+
+    Serial.print(
+        axis
+    );
+
+
+    Serial.print(
+        ",SPS="
+    );
+
+
+    Serial.println(
+        requestedSpeed
     );
 }
 
@@ -240,25 +491,34 @@ void initializeCommunication()
         SERIAL_BAUD_RATE
     );
 
-    delay(500);
+
+    delay(
+        500
+    );
+
 
     Serial.println();
+
 
     Serial.println(
         FIRMWARE_NAME
     );
 
+
     Serial.print(
         "FW_VERSION="
     );
+
 
     Serial.println(
         FIRMWARE_VERSION
     );
 
+
     Serial.println(
         "STATE=IDLE"
     );
+
 
     Serial.println(
         "READY"
@@ -281,12 +541,15 @@ void processSerialCommunication()
         return;
     }
 
+
     String command =
         Serial.readStringUntil(
             '\n'
         );
 
+
     command.trim();
+
 
     if (
         command.length() == 0
@@ -309,6 +572,8 @@ void processSerialCommunication()
         Serial.println(
             "PONG"
         );
+
+        return;
     }
 
 
@@ -318,15 +583,18 @@ void processSerialCommunication()
      * --------------------------------------------------------
      */
 
-    else if (
+    if (
         command == "ENABLE"
     )
     {
         enableMotors();
 
+
         Serial.println(
             "MOTORS=ENABLED"
         );
+
+        return;
     }
 
 
@@ -336,15 +604,18 @@ void processSerialCommunication()
      * --------------------------------------------------------
      */
 
-    else if (
+    if (
         command == "DISABLE"
     )
     {
         disableMotors();
 
+
         Serial.println(
             "MOTORS=DISABLED"
         );
+
+        return;
     }
 
 
@@ -354,26 +625,30 @@ void processSerialCommunication()
      * --------------------------------------------------------
      */
 
-    else if (
+    if (
         command == "STOP"
     )
     {
         stopMotor();
 
+
         Serial.println(
             "MOTOR=STOPPED"
         );
+
+        return;
     }
 
 
     /*
      * --------------------------------------------------------
-     * DIRECTION TESTS
+     * JOG FORWARD
      * --------------------------------------------------------
      */
 
-    else if (
-        command == "JOG_FORWARD"
+    if (
+        command ==
+        "JOG_FORWARD"
     )
     {
         if (
@@ -390,11 +665,21 @@ void processSerialCommunication()
                 "ERROR:MOTORS_DISABLED"
             );
         }
+
+
+        return;
     }
 
 
-    else if (
-        command == "JOG_REVERSE"
+    /*
+     * --------------------------------------------------------
+     * JOG REVERSE
+     * --------------------------------------------------------
+     */
+
+    if (
+        command ==
+        "JOG_REVERSE"
     )
     {
         if (
@@ -411,6 +696,9 @@ void processSerialCommunication()
                 "ERROR:MOTORS_DISABLED"
             );
         }
+
+
+        return;
     }
 
 
@@ -420,27 +708,28 @@ void processSerialCommunication()
      * --------------------------------------------------------
      */
 
-    else if (
+    if (
         command == "STATUS"
     )
     {
-        if (
+        /*
+         * Enable state.
+         */
+
+        Serial.println(
             motorsEnabled()
-        )
-        {
-            Serial.println(
-                "MOTORS=ENABLED"
-            );
-        }
-        else
-        {
-            Serial.println(
-                "MOTORS=DISABLED"
-            );
-        }
+                ? "MOTORS=ENABLED"
+                : "MOTORS=DISABLED"
+        );
+
+
+        /*
+         * Overall direction state.
+         */
 
         MotorDirection direction =
             getMotorDirection();
+
 
         if (
             direction ==
@@ -468,6 +757,98 @@ void processSerialCommunication()
                 "MOTOR=STOPPED"
             );
         }
+
+
+        /*
+         * Axis 1 SPS.
+         */
+
+        Serial.print(
+            "AXIS1_SPS="
+        );
+
+
+        Serial.println(
+            getMotorStepFrequency(
+                1
+            )
+        );
+
+
+        /*
+         * Axis 2 SPS.
+         */
+
+        Serial.print(
+            "AXIS2_SPS="
+        );
+
+
+        Serial.println(
+            getMotorStepFrequency(
+                2
+            )
+        );
+
+
+        /*
+         * Axis 1 active state.
+         */
+
+        Serial.print(
+            "AXIS1_ACTIVE="
+        );
+
+
+        Serial.println(
+            axisMotionActive(
+                1
+            )
+                ? "YES"
+                : "NO"
+        );
+
+
+        /*
+         * Axis 2 active state.
+         */
+
+        Serial.print(
+            "AXIS2_ACTIVE="
+        );
+
+
+        Serial.println(
+            axisMotionActive(
+                2
+            )
+                ? "YES"
+                : "NO"
+        );
+
+
+        return;
+    }
+
+
+    /*
+     * --------------------------------------------------------
+     * SPEED
+     * --------------------------------------------------------
+     */
+
+    if (
+        command.startsWith(
+            "SPEED,"
+        )
+    )
+    {
+        processSpeedCommand(
+            command
+        );
+
+
+        return;
     }
 
 
@@ -477,7 +858,7 @@ void processSerialCommunication()
      * --------------------------------------------------------
      */
 
-    else if (
+    if (
         command.startsWith(
             "STEP,"
         )
@@ -486,6 +867,9 @@ void processSerialCommunication()
         processStepCommand(
             command
         );
+
+
+        return;
     }
 
 
@@ -495,14 +879,12 @@ void processSerialCommunication()
      * --------------------------------------------------------
      */
 
-    else
-    {
-        Serial.print(
-            "ERROR:UNKNOWN_COMMAND="
-        );
+    Serial.print(
+        "ERROR:UNKNOWN_COMMAND="
+    );
 
-        Serial.println(
-            command
-        );
-    }
+
+    Serial.println(
+        command
+    );
 }

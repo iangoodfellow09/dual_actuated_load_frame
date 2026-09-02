@@ -4,32 +4,71 @@
 
 #include "Types.h"
 
+
 /*
  * ============================================================
  * MOTOR CONTROLLER INTERFACE
  * ============================================================
  */
 
+
+/*
+ * INITIALIZATION
+ */
+
 void initializeMotors();
 
+
+/*
+ * ENABLE / DISABLE
+ */
+
 void enableMotors();
+
 void disableMotors();
 
 bool motorsEnabled();
 
+
+/*
+ * DIRECTION TESTS
+ */
+
 bool jogMotorForward();
+
 bool jogMotorReverse();
 
 void stopMotor();
 
 MotorDirection getMotorDirection();
 
+
 /*
- * Temporary blocking step command.
+ * STEP FREQUENCY
  */
 
-bool stepMotor(
+bool setMotorStepFrequency(
+    uint8_t axis,
+    unsigned long stepsPerSecond
+);
+
+unsigned long getMotorStepFrequency(
+    uint8_t axis
+);
+
+
+/*
+ * NON-BLOCKING MOTION
+ */
+
+bool startMotion(
     uint8_t axis,
     unsigned long steps,
     bool forward
 );
+
+bool axisMotionActive(
+    uint8_t axis
+);
+
+void updateMotion();

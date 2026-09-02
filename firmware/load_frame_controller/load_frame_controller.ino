@@ -58,15 +58,21 @@ void setup()
 void loop()
 {
     /*
-     * Current functional system.
+     * Process incoming serial commands.
      */
 
     processSerialCommunication();
 
+
+    /*
+     * Service both motor axes.
+     */
+
+    updateMotion();
+
+
     /*
      * Future architecture.
-     *
-     * These functions currently do nothing.
      */
 
     updateTrajectory();
