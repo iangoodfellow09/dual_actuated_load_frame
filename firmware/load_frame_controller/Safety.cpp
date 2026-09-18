@@ -3,17 +3,11 @@
 
 void initializeSafety()
 {
-    /*
-     * Software safety monitoring will be added later.
-     */
+    // No external safety inputs are wired in this firmware version.
 }
 
 
 bool safetyFaultActive()
 {
-    /*
-     * No software fault inputs implemented yet.
-     */
-
     return false;
 }

@@ -1,80 +1,45 @@
 #include "Communication.h"
 #include "MotorController.h"
-
 #include "ForceSensor.h"
 #include "PositionSensor.h"
-
 #include "Controller.h"
 #include "Trajectory.h"
 #include "Safety.h"
 
 
-/*
- * ============================================================
- * SETUP
- * ============================================================
- */
-
 void setup()
 {
-    /*
-     * Initialize motor hardware first.
-     *
-     * This immediately places both DM542T drivers into
-     * their disabled state.
-     */
-
+    // Motor hardware first so both DM542T drivers begin disabled.
     initializeMotors();
 
-    /*
-     * Future sensors.
-     */
-
-    initializeForceSensors();
+    // Position is step-based in this firmware version.
     initializePositionSensors();
 
-    /*
-     * Future control modules.
-     */
+    // Load-cell feedback is intentionally disabled for now.
+    initializeForceSensors();
 
-    initializeController();
     initializeTrajectory();
+    initializeController();
     initializeSafety();
-
-    /*
-     * Start serial after initialization.
-     */
 
     initializeCommunication();
 }
 
 
-/*
- * ============================================================
- * MAIN LOOP
- * ============================================================
- */
-
 void loop()
 {
-    /*
-     * Process incoming serial commands.
-     */
-
+    // Keep serial responsive.
     processSerialCommunication();
 
-
-    /*
-     * Service both motor axes.
-     */
-
+    // Service pulses before doing trajectory math.
     updateMotion();
 
-
-    /*
-     * Future architecture.
-     */
-
+    // Compute the latest feed-forward sine position targets.
     updateTrajectory();
+
+    // Forward trajectory targets to the motor position follower.
     updateController();
+
+    // Service pulses again to minimize timing latency.
+    updateMotion();
 }

@@ -1,18 +1,15 @@
 #pragma once
 
+
 /*
  * ============================================================
- * FEEDBACK CONTROLLER
+ * FEED-FORWARD POSITION COMMAND LAYER
  * ============================================================
  *
- * Future:
- *
- * position control
- * force control
- * PID
- * actuator synchronization
+ * No load-cell or external position feedback is used.
+ * The controller forwards trajectory step targets to the motor
+ * pulse generator.
  */
 
 void initializeController();
-
 void updateController();

@@ -3,9 +3,7 @@
 
 void initializeForceSensors()
 {
-    /*
-     * Force sensor hardware will be added later.
-     */
+    // Intentionally unused in the feed-forward firmware version.
 }
 
 
@@ -13,15 +11,6 @@ float readForceNewtons(
     uint8_t axis
 )
 {
-    /*
-     * Suppress unused parameter warning.
-     */
-
     (void)axis;
-
-    /*
-     * Placeholder value.
-     */
-
     return 0.0f;
 }

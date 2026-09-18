@@ -1,314 +1,102 @@
 #include <Arduino.h>
+#include <limits.h>
 
 #include "MotorController.h"
 #include "Config.h"
 
 
-/*
- * ============================================================
- * INTERNAL MOTOR STATE
- * ============================================================
- */
-
 static bool motorEnabledState = false;
-
-static MotorDirection motorDirection =
-    MotorDirection::STOPPED;
-
-
-/*
- * ============================================================
- * AXIS STEP FREQUENCY STATE
- * ============================================================
- */
-
-static unsigned long motor1StepSPS =
-    DEFAULT_STEP_SPS;
-
-static unsigned long motor2StepSPS =
-    DEFAULT_STEP_SPS;
-
-
-/*
- * ============================================================
- * NON-BLOCKING AXIS MOTION STATE
- * ============================================================
- */
+static MotorDirection motorDirection = MotorDirection::STOPPED;
 
 static AxisMotionState axis1Motion;
-
 static AxisMotionState axis2Motion;
 
 
-/*
- * ============================================================
- * INTERNAL HELPERS
- * ============================================================
- */
+static AxisMotionState *getAxisState(uint8_t axis)
+{
+    if (axis == 1)
+    {
+        return &axis1Motion;
+    }
+
+    if (axis == 2)
+    {
+        return &axis2Motion;
+    }
+
+    return nullptr;
+}
+
 
 static void resetAxisMotion(
     AxisMotionState &motion
 )
 {
     motion.active = false;
-
-    motion.direction =
-        MotorDirection::STOPPED;
-
-    motion.targetSteps = 0;
-
-    motion.completedSteps = 0;
-
-    motion.stepsPerSecond =
-        DEFAULT_STEP_SPS;
-
-    motion.stepIntervalUs =
-        1000000UL /
-        DEFAULT_STEP_SPS;
-
+    motion.direction = MotorDirection::STOPPED;
+    motion.positionSteps = 0;
+    motion.targetPositionSteps = 0;
+    motion.stepsPerSecond = DEFAULT_STEP_SPS;
+    motion.stepIntervalUs = 1000000UL / DEFAULT_STEP_SPS;
     motion.lastStepTimeUs = 0;
+    motion.lastDirectionChangeUs = 0;
 }
 
-
-/*
- * ============================================================
- * INITIALIZATION
- * ============================================================
- */
 
 void initializeMotors()
 {
-    /*
-     * Put enable outputs into their known disabled state
-     * before configuring the pins as outputs.
-     */
+    digitalWrite(MOTOR1_EN_PIN, MOTOR_DISABLE_LEVEL);
+    digitalWrite(MOTOR2_EN_PIN, MOTOR_DISABLE_LEVEL);
 
-    digitalWrite(
-        MOTOR1_EN_PIN,
-        MOTOR_DISABLE_LEVEL
-    );
+    pinMode(MOTOR1_EN_PIN, OUTPUT);
+    pinMode(MOTOR1_STEP_PIN, OUTPUT);
+    pinMode(MOTOR1_DIR_PIN, OUTPUT);
 
-    digitalWrite(
-        MOTOR2_EN_PIN,
-        MOTOR_DISABLE_LEVEL
-    );
+    pinMode(MOTOR2_EN_PIN, OUTPUT);
+    pinMode(MOTOR2_STEP_PIN, OUTPUT);
+    pinMode(MOTOR2_DIR_PIN, OUTPUT);
 
+    digitalWrite(MOTOR1_STEP_PIN, LOW);
+    digitalWrite(MOTOR2_STEP_PIN, LOW);
 
-    /*
-     * Configure driver pins.
-     */
+    digitalWrite(MOTOR1_DIR_PIN, MOTOR_REVERSE_LEVEL);
+    digitalWrite(MOTOR2_DIR_PIN, MOTOR_REVERSE_LEVEL);
 
-    pinMode(
-        MOTOR1_EN_PIN,
-        OUTPUT
-    );
-
-    pinMode(
-        MOTOR1_STEP_PIN,
-        OUTPUT
-    );
-
-    pinMode(
-        MOTOR1_DIR_PIN,
-        OUTPUT
-    );
-
-
-    pinMode(
-        MOTOR2_EN_PIN,
-        OUTPUT
-    );
-
-    pinMode(
-        MOTOR2_STEP_PIN,
-        OUTPUT
-    );
-
-    pinMode(
-        MOTOR2_DIR_PIN,
-        OUTPUT
-    );
-
-
-    /*
-     * Safe STEP states.
-     */
-
-    digitalWrite(
-        MOTOR1_STEP_PIN,
-        LOW
-    );
-
-    digitalWrite(
-        MOTOR2_STEP_PIN,
-        LOW
-    );
-
-
-    /*
-     * Known initial direction.
-     */
-
-    digitalWrite(
-        MOTOR1_DIR_PIN,
-        MOTOR_REVERSE_LEVEL
-    );
-
-    digitalWrite(
-        MOTOR2_DIR_PIN,
-        MOTOR_REVERSE_LEVEL
-    );
-
-
-    /*
-     * Explicitly disable both drivers.
-     */
-
-    digitalWrite(
-        MOTOR1_EN_PIN,
-        MOTOR_DISABLE_LEVEL
-    );
-
-    digitalWrite(
-        MOTOR2_EN_PIN,
-        MOTOR_DISABLE_LEVEL
-    );
-
+    digitalWrite(MOTOR1_EN_PIN, MOTOR_DISABLE_LEVEL);
+    digitalWrite(MOTOR2_EN_PIN, MOTOR_DISABLE_LEVEL);
 
     motorEnabledState = false;
+    motorDirection = MotorDirection::STOPPED;
 
-    motorDirection =
-        MotorDirection::STOPPED;
-
-
-    /*
-     * Restore default step frequencies.
-     */
-
-    motor1StepSPS =
-        DEFAULT_STEP_SPS;
-
-    motor2StepSPS =
-        DEFAULT_STEP_SPS;
-
-
-    /*
-     * Reset axis motion states.
-     */
-
-    resetAxisMotion(
-        axis1Motion
-    );
-
-    resetAxisMotion(
-        axis2Motion
-    );
+    resetAxisMotion(axis1Motion);
+    resetAxisMotion(axis2Motion);
 }
 
 
-/*
- * ============================================================
- * ENABLE MOTORS
- * ============================================================
- */
-
 void enableMotors()
 {
-    digitalWrite(
-        MOTOR1_EN_PIN,
-        MOTOR_ENABLE_LEVEL
-    );
-
-    digitalWrite(
-        MOTOR2_EN_PIN,
-        MOTOR_ENABLE_LEVEL
-    );
-
+    digitalWrite(MOTOR1_EN_PIN, MOTOR_ENABLE_LEVEL);
+    digitalWrite(MOTOR2_EN_PIN, MOTOR_ENABLE_LEVEL);
     motorEnabledState = true;
 }
 
 
-/*
- * ============================================================
- * DISABLE MOTORS
- * ============================================================
- */
-
 void disableMotors()
 {
-    /*
-     * Cancel active moves.
-     */
+    stopMotor();
 
-    axis1Motion.active = false;
-
-    axis2Motion.active = false;
-
-
-    axis1Motion.direction =
-        MotorDirection::STOPPED;
-
-    axis2Motion.direction =
-        MotorDirection::STOPPED;
-
-
-    /*
-     * Force STEP outputs LOW.
-     */
-
-    digitalWrite(
-        MOTOR1_STEP_PIN,
-        LOW
-    );
-
-    digitalWrite(
-        MOTOR2_STEP_PIN,
-        LOW
-    );
-
-
-    /*
-     * Disable both drivers.
-     */
-
-    digitalWrite(
-        MOTOR1_EN_PIN,
-        MOTOR_DISABLE_LEVEL
-    );
-
-    digitalWrite(
-        MOTOR2_EN_PIN,
-        MOTOR_DISABLE_LEVEL
-    );
-
+    digitalWrite(MOTOR1_EN_PIN, MOTOR_DISABLE_LEVEL);
+    digitalWrite(MOTOR2_EN_PIN, MOTOR_DISABLE_LEVEL);
 
     motorEnabledState = false;
-
-    motorDirection =
-        MotorDirection::STOPPED;
 }
 
-
-/*
- * ============================================================
- * MOTOR ENABLE STATUS
- * ============================================================
- */
 
 bool motorsEnabled()
 {
     return motorEnabledState;
 }
 
-
-/*
- * ============================================================
- * JOG FORWARD DIRECTION TEST
- * ============================================================
- *
- * This only changes direction.
- * It does not generate STEP pulses.
- */
 
 bool jogMotorForward()
 {
@@ -317,34 +105,20 @@ bool jogMotorForward()
         return false;
     }
 
+    digitalWrite(MOTOR1_DIR_PIN, MOTOR_FORWARD_LEVEL);
+    digitalWrite(MOTOR2_DIR_PIN, MOTOR_FORWARD_LEVEL);
 
-    digitalWrite(
-        MOTOR1_DIR_PIN,
-        MOTOR_FORWARD_LEVEL
-    );
+    axis1Motion.direction = MotorDirection::FORWARD;
+    axis2Motion.direction = MotorDirection::FORWARD;
+    motorDirection = MotorDirection::FORWARD;
 
-    digitalWrite(
-        MOTOR2_DIR_PIN,
-        MOTOR_FORWARD_LEVEL
-    );
-
-
-    motorDirection =
-        MotorDirection::FORWARD;
-
+    unsigned long now = micros();
+    axis1Motion.lastDirectionChangeUs = now;
+    axis2Motion.lastDirectionChangeUs = now;
 
     return true;
 }
 
-
-/*
- * ============================================================
- * JOG REVERSE DIRECTION TEST
- * ============================================================
- *
- * This only changes direction.
- * It does not generate STEP pulses.
- */
 
 bool jogMotorReverse()
 {
@@ -353,70 +127,38 @@ bool jogMotorReverse()
         return false;
     }
 
+    digitalWrite(MOTOR1_DIR_PIN, MOTOR_REVERSE_LEVEL);
+    digitalWrite(MOTOR2_DIR_PIN, MOTOR_REVERSE_LEVEL);
 
-    digitalWrite(
-        MOTOR1_DIR_PIN,
-        MOTOR_REVERSE_LEVEL
-    );
+    axis1Motion.direction = MotorDirection::REVERSE;
+    axis2Motion.direction = MotorDirection::REVERSE;
+    motorDirection = MotorDirection::REVERSE;
 
-    digitalWrite(
-        MOTOR2_DIR_PIN,
-        MOTOR_REVERSE_LEVEL
-    );
-
-
-    motorDirection =
-        MotorDirection::REVERSE;
-
+    unsigned long now = micros();
+    axis1Motion.lastDirectionChangeUs = now;
+    axis2Motion.lastDirectionChangeUs = now;
 
     return true;
 }
 
 
-/*
- * ============================================================
- * STOP MOTION
- * ============================================================
- *
- * Cancels motion on both axes immediately and forces the STEP
- * outputs LOW.
- */
-
 void stopMotor()
 {
-    axis1Motion.active = false;
+    axis1Motion.targetPositionSteps = axis1Motion.positionSteps;
+    axis2Motion.targetPositionSteps = axis2Motion.positionSteps;
 
+    axis1Motion.active = false;
     axis2Motion.active = false;
 
+    axis1Motion.direction = MotorDirection::STOPPED;
+    axis2Motion.direction = MotorDirection::STOPPED;
 
-    axis1Motion.direction =
-        MotorDirection::STOPPED;
+    digitalWrite(MOTOR1_STEP_PIN, LOW);
+    digitalWrite(MOTOR2_STEP_PIN, LOW);
 
-    axis2Motion.direction =
-        MotorDirection::STOPPED;
-
-
-    digitalWrite(
-        MOTOR1_STEP_PIN,
-        LOW
-    );
-
-    digitalWrite(
-        MOTOR2_STEP_PIN,
-        LOW
-    );
-
-
-    motorDirection =
-        MotorDirection::STOPPED;
+    motorDirection = MotorDirection::STOPPED;
 }
 
-
-/*
- * ============================================================
- * OVERALL DIRECTION STATUS
- * ============================================================
- */
 
 MotorDirection getMotorDirection()
 {
@@ -424,21 +166,11 @@ MotorDirection getMotorDirection()
 }
 
 
-/*
- * ============================================================
- * SET AXIS STEP FREQUENCY
- * ============================================================
- */
-
 bool setMotorStepFrequency(
     uint8_t axis,
     unsigned long stepsPerSecond
 )
 {
-    /*
-     * Validate configured range.
-     */
-
     if (
         stepsPerSecond < MIN_STEP_SPS ||
         stepsPerSecond > MAX_STEP_SPS
@@ -447,78 +179,58 @@ bool setMotorStepFrequency(
         return false;
     }
 
+    AxisMotionState *motion = getAxisState(axis);
 
-    if (axis == 1)
+    if (motion == nullptr)
     {
-        motor1StepSPS =
-            stepsPerSecond;
-
-        axis1Motion.stepsPerSecond =
-            stepsPerSecond;
-
-        axis1Motion.stepIntervalUs =
-            1000000UL /
-            stepsPerSecond;
-
-        return true;
+        return false;
     }
 
+    motion->stepsPerSecond = stepsPerSecond;
+    motion->stepIntervalUs = 1000000UL / stepsPerSecond;
 
-    if (axis == 2)
-    {
-        motor2StepSPS =
-            stepsPerSecond;
-
-        axis2Motion.stepsPerSecond =
-            stepsPerSecond;
-
-        axis2Motion.stepIntervalUs =
-            1000000UL /
-            stepsPerSecond;
-
-        return true;
-    }
-
-
-    return false;
+    return true;
 }
 
-
-/*
- * ============================================================
- * GET AXIS STEP FREQUENCY
- * ============================================================
- */
 
 unsigned long getMotorStepFrequency(
     uint8_t axis
 )
 {
-    if (axis == 1)
+    AxisMotionState *motion = getAxisState(axis);
+
+    if (motion == nullptr)
     {
-        return motor1StepSPS;
+        return 0;
     }
 
-
-    if (axis == 2)
-    {
-        return motor2StepSPS;
-    }
-
-
-    return 0;
+    return motion->stepsPerSecond;
 }
 
 
-/*
- * ============================================================
- * START NON-BLOCKING MOTION
- * ============================================================
- *
- * This schedules a movement and immediately returns.
- *
- * updateMotion() performs the actual STEP generation.
- */
+bool setAxisTargetPositionSteps(
+    uint8_t axis,
+    int32_t targetPositionSteps
+)
+{
+    if (!motorEnabledState)
+    {
+        return false;
+    }
+
+    AxisMotionState *motion = getAxisState(axis);
+
+    if (motion == nullptr)
+    {
+        return false;
+    }
+
+    motion->targetPositionSteps = targetPositionSteps;
+    motion->active = (motion->positionSteps != motion->targetPositionSteps);
+
+    return true;
+}
+
 
 bool startMotion(
     uint8_t axis,
@@ -526,185 +238,108 @@ bool startMotion(
     bool forward
 )
 {
-    /*
-     * Drivers must already be enabled.
-     */
-
-    if (!motorEnabledState)
+    if (!motorEnabledState || steps == 0)
     {
         return false;
     }
 
+    AxisMotionState *motion = getAxisState(axis);
 
-    /*
-     * Reject empty moves.
-     */
-
-    if (steps == 0)
+    if (motion == nullptr || motion->active)
     {
         return false;
     }
 
+    int64_t signedSteps = forward
+        ? static_cast<int64_t>(steps)
+        : -static_cast<int64_t>(steps);
 
-    AxisMotionState *motion = nullptr;
+    int64_t requestedTarget =
+        static_cast<int64_t>(motion->positionSteps) + signedSteps;
 
-    uint8_t dirPin = 0;
-
-
-    /*
-     * Select actuator.
-     */
-
-    if (axis == 1)
-    {
-        motion =
-            &axis1Motion;
-
-        dirPin =
-            MOTOR1_DIR_PIN;
-    }
-
-    else if (axis == 2)
-    {
-        motion =
-            &axis2Motion;
-
-        dirPin =
-            MOTOR2_DIR_PIN;
-    }
-
-    else
+    if (
+        requestedTarget > INT32_MAX ||
+        requestedTarget < INT32_MIN
+    )
     {
         return false;
     }
 
-
-    /*
-     * Do not overwrite a move already running.
-     */
-
-    if (motion->active)
-    {
-        return false;
-    }
-
-
-    /*
-     * Get currently configured speed.
-     */
-
-    unsigned long stepsPerSecond =
-        getMotorStepFrequency(
-            axis
-        );
-
-
-    if (stepsPerSecond == 0)
-    {
-        return false;
-    }
-
-
-    /*
-     * Set physical direction output.
-     */
-
-    digitalWrite(
-        dirPin,
-        forward
-            ? MOTOR_FORWARD_LEVEL
-            : MOTOR_REVERSE_LEVEL
+    return setAxisTargetPositionSteps(
+        axis,
+        static_cast<int32_t>(requestedTarget)
     );
+}
 
 
-    /*
-     * Load the motion state.
-     */
+int32_t getMotorPositionSteps(
+    uint8_t axis
+)
+{
+    AxisMotionState *motion = getAxisState(axis);
 
-    motion->direction =
-        forward
-            ? MotorDirection::FORWARD
-            : MotorDirection::REVERSE;
+    if (motion == nullptr)
+    {
+        return 0;
+    }
 
-
-    motion->targetSteps =
-        steps;
-
-
-    motion->completedSteps =
-        0;
+    return motion->positionSteps;
+}
 
 
-    motion->stepsPerSecond =
-        stepsPerSecond;
+int32_t getMotorTargetPositionSteps(
+    uint8_t axis
+)
+{
+    AxisMotionState *motion = getAxisState(axis);
+
+    if (motion == nullptr)
+    {
+        return 0;
+    }
+
+    return motion->targetPositionSteps;
+}
 
 
-    motion->stepIntervalUs =
-        1000000UL /
-        stepsPerSecond;
+bool zeroMotorPosition(
+    uint8_t axis
+)
+{
+    AxisMotionState *motion = getAxisState(axis);
 
+    if (motion == nullptr || motion->active)
+    {
+        return false;
+    }
 
-    /*
-     * Record the current time.
-     *
-     * Because the first pulse waits for stepIntervalUs,
-     * this also provides more than enough DIR setup time
-     * at the presently configured SPS limits.
-     */
-
-    motion->lastStepTimeUs =
-        micros();
-
-
-    /*
-     * Activate this axis.
-     */
-
-    motion->active = true;
-
+    motion->positionSteps = 0;
+    motion->targetPositionSteps = 0;
+    motion->direction = MotorDirection::STOPPED;
 
     return true;
 }
 
 
-/*
- * ============================================================
- * AXIS MOTION STATUS
- * ============================================================
- */
-
 bool axisMotionActive(
     uint8_t axis
 )
 {
-    if (axis == 1)
+    AxisMotionState *motion = getAxisState(axis);
+
+    if (motion == nullptr)
     {
-        return axis1Motion.active;
+        return false;
     }
 
-
-    if (axis == 2)
-    {
-        return axis2Motion.active;
-    }
-
-
-    return false;
+    return motion->active;
 }
 
 
-/*
- * ============================================================
- * UPDATE ONE AXIS
- * ============================================================
- *
- * This function performs at most one STEP pulse each time it
- * is called.
- */
-
 static void updateAxisMotion(
     AxisMotionState &motion,
-    uint8_t stepPin
+    uint8_t stepPin,
+    uint8_t dirPin
 )
 {
     if (!motion.active)
@@ -712,171 +347,110 @@ static void updateAxisMotion(
         return;
     }
 
+    if (motion.positionSteps == motion.targetPositionSteps)
+    {
+        motion.active = false;
+        motion.direction = MotorDirection::STOPPED;
+        return;
+    }
 
-    unsigned long now =
-        micros();
+    MotorDirection desiredDirection =
+        motion.targetPositionSteps > motion.positionSteps
+            ? MotorDirection::FORWARD
+            : MotorDirection::REVERSE;
 
+    unsigned long now = micros();
 
-    /*
-     * Wait until this axis is due for its next step.
-     *
-     * Unsigned subtraction remains safe across micros()
-     * rollover.
-     */
+    if (motion.direction != desiredDirection)
+    {
+        digitalWrite(
+            dirPin,
+            desiredDirection == MotorDirection::FORWARD
+                ? MOTOR_FORWARD_LEVEL
+                : MOTOR_REVERSE_LEVEL
+        );
+
+        motion.direction = desiredDirection;
+        motion.lastDirectionChangeUs = now;
+        return;
+    }
 
     if (
-        static_cast<unsigned long>(
-            now -
-            motion.lastStepTimeUs
-        )
-        <
+        static_cast<unsigned long>(now - motion.lastDirectionChangeUs) <
+        DIR_SETUP_US
+    )
+    {
+        return;
+    }
+
+    if (
+        static_cast<unsigned long>(now - motion.lastStepTimeUs) <
         motion.stepIntervalUs
     )
     {
         return;
     }
 
+    digitalWrite(stepPin, HIGH);
+    delayMicroseconds(STEP_HIGH_US);
+    digitalWrite(stepPin, LOW);
 
-    /*
-     * Use the actual current time as the new reference.
-     *
-     * This prevents a delayed loop from generating a large
-     * burst of catch-up steps.
-     */
+    motion.lastStepTimeUs = now;
 
-    motion.lastStepTimeUs =
-        now;
-
-
-    /*
-     * Generate one STEP pulse.
-     */
-
-    digitalWrite(
-        stepPin,
-        HIGH
-    );
-
-
-    delayMicroseconds(
-        STEP_HIGH_US
-    );
-
-
-    digitalWrite(
-        stepPin,
-        LOW
-    );
-
-
-    /*
-     * Record the completed step.
-     */
-
-    motion.completedSteps++;
-
-
-    /*
-     * Finish move when target count is reached.
-     */
-
-    if (
-        motion.completedSteps >=
-        motion.targetSteps
-    )
+    if (desiredDirection == MotorDirection::FORWARD)
     {
-        motion.active = false;
+        motion.positionSteps++;
+    }
+    else
+    {
+        motion.positionSteps--;
+    }
 
-        motion.direction =
-            MotorDirection::STOPPED;
+    motion.active = (motion.positionSteps != motion.targetPositionSteps);
+
+    if (!motion.active)
+    {
+        motion.direction = MotorDirection::STOPPED;
     }
 }
 
 
-/*
- * ============================================================
- * UPDATE NON-BLOCKING MOTION
- * ============================================================
- *
- * This must be called continuously from loop().
- */
-
 void updateMotion()
 {
-    /*
-     * Never generate STEP pulses while drivers are disabled.
-     */
-
     if (!motorEnabledState)
     {
         return;
     }
 
-
-    /*
-     * Service both axes independently.
-     */
-
     updateAxisMotion(
         axis1Motion,
-        MOTOR1_STEP_PIN
+        MOTOR1_STEP_PIN,
+        MOTOR1_DIR_PIN
     );
-
 
     updateAxisMotion(
         axis2Motion,
-        MOTOR2_STEP_PIN
+        MOTOR2_STEP_PIN,
+        MOTOR2_DIR_PIN
     );
 
-
-    /*
-     * Update the legacy overall direction indicator.
-     *
-     * If both axes are moving in opposite directions there is
-     * no single direction that represents the entire system,
-     * so MOTOR=STOPPED is used for the overall state while the
-     * AXIS_ACTIVE fields still show that motion is occurring.
-     */
-
-    if (
-        axis1Motion.active &&
-        axis2Motion.active
-    )
-    {
-        if (
-            axis1Motion.direction ==
-            axis2Motion.direction
-        )
-        {
-            motorDirection =
-                axis1Motion.direction;
-        }
-        else
-        {
-            motorDirection =
-                MotorDirection::STOPPED;
-        }
-    }
-
-    else if (
-        axis1Motion.active
-    )
+    if (axis1Motion.active && axis2Motion.active)
     {
         motorDirection =
-            axis1Motion.direction;
+            axis1Motion.direction == axis2Motion.direction
+                ? axis1Motion.direction
+                : MotorDirection::STOPPED;
     }
-
-    else if (
-        axis2Motion.active
-    )
+    else if (axis1Motion.active)
     {
-        motorDirection =
-            axis2Motion.direction;
+        motorDirection = axis1Motion.direction;
     }
-
+    else if (axis2Motion.active)
+    {
+        motorDirection = axis2Motion.direction;
+    }
     else
     {
-        motorDirection =
-            MotorDirection::STOPPED;
+        motorDirection = MotorDirection::STOPPED;
     }
 }

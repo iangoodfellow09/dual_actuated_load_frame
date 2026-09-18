@@ -3,24 +3,12 @@
 #include <stdint.h>
 
 
-/*
- * ============================================================
- * AXIS IDENTIFICATION
- * ============================================================
- */
-
 enum class AxisId : uint8_t
 {
     AXIS_1 = 1,
     AXIS_2 = 2
 };
 
-
-/*
- * ============================================================
- * MOTOR DIRECTION
- * ============================================================
- */
 
 enum class MotorDirection : uint8_t
 {
@@ -30,72 +18,42 @@ enum class MotorDirection : uint8_t
 };
 
 
-/*
- * ============================================================
- * AXIS MOTION STATE
- * ============================================================
- *
- * This structure stores everything needed to track one
- * actuator while it is moving.
- *
- * Nothing here generates motion yet.
- */
-
 struct AxisMotionState
 {
-    /*
-     * True while this axis has an active move.
-     */
-
     bool active;
-
-
-    /*
-     * Direction for the current move.
-     */
-
     MotorDirection direction;
 
+    // Open-loop position estimate based on emitted STEP pulses.
+    int32_t positionSteps;
 
-    /*
-     * Total number of steps requested.
-     */
+    // Absolute feed-forward target position in steps.
+    int32_t targetPositionSteps;
 
-    unsigned long targetSteps;
-
-
-    /*
-     * Number of steps already completed.
-     */
-
-    unsigned long completedSteps;
-
-
-    /*
-     * Commanded step frequency.
-     *
-     * Units:
-     * steps per second
-     */
-
+    // Maximum allowed pulse rate for this axis.
     unsigned long stepsPerSecond;
-
-
-    /*
-     * Calculated time between steps.
-     *
-     * Units:
-     * microseconds
-     */
-
     unsigned long stepIntervalUs;
 
-
-    /*
-     * Time of the previous step.
-     *
-     * Used with micros() later.
-     */
-
+    // Timing state for non-blocking pulse generation.
     unsigned long lastStepTimeUs;
+    unsigned long lastDirectionChangeUs;
+};
+
+
+struct SineTrajectoryConfig
+{
+    bool configured;
+
+    float amplitudeMm;
+    float frequencyHz;
+    float phaseDeg;
+    float offsetMm;
+
+    float requiredPeakSPS;
+    unsigned long recommendedSPS;
+
+    // Position captured when START is issued.
+    int32_t startPositionSteps;
+
+    // Latest desired absolute position from the trajectory.
+    int32_t targetPositionSteps;
 };
