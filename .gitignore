@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+build/
+builds/
+dist/
+labview/bootstrap.html
+labview/*.lvlps
+labview/*.lvuser
+labview/*.aliases
+labview/.*.UserState/
+*.log
+.coverage
+htmlcov/

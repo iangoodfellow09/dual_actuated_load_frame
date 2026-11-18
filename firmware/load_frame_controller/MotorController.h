@@ -1,57 +1,12 @@
 #pragma once
-
-#include <Arduino.h>
 #include <stdint.h>
-
-#include "Types.h"
-
-
+namespace loadframe {
+/** Initialize fixed Mega pin map and 20 kHz Timer3 pulse service, drivers disabled. */
 void initializeMotors();
-
-void enableMotors();
-void disableMotors();
-bool motorsEnabled();
-
-bool jogMotorForward();
-bool jogMotorReverse();
-
-void stopMotor();
-MotorDirection getMotorDirection();
-
-bool setMotorStepFrequency(
-    uint8_t axis,
-    unsigned long stepsPerSecond
-);
-
-unsigned long getMotorStepFrequency(
-    uint8_t axis
-);
-
-bool startMotion(
-    uint8_t axis,
-    unsigned long steps,
-    bool forward
-);
-
-bool setAxisTargetPositionSteps(
-    uint8_t axis,
-    int32_t targetPositionSteps
-);
-
-int32_t getMotorPositionSteps(
-    uint8_t axis
-);
-
-int32_t getMotorTargetPositionSteps(
-    uint8_t axis
-);
-
-bool zeroMotorPosition(
-    uint8_t axis
-);
-
-bool axisMotionActive(
-    uint8_t axis
-);
-
-void updateMotion();
+/** Reflect the core's driver-enable/hold policy; never starts motion. */
+void updateMotorEnables();
+/** Extended hardware time in microseconds, quantized at the 50 us pulse tick. */
+uint64_t deviceTimeUs();
+/** Same clock from an ISR, where interrupts are already disabled. */
+uint64_t deviceTimeUsFromISR();
+}

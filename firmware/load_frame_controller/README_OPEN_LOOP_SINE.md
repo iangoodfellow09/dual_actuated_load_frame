@@ -1,5 +1,8 @@
 # Dual-Actuator Load Frame — Open-Loop Sine Firmware v0.3.0
 
+**Historical documentation.** Current firmware 0.4.0 uses binary protocol v1;
+the text commands below are no longer accepted. See [the current README](README.md).
+
 This version intentionally uses **feed-forward step counts only**.
 
 - No load-cell feedback

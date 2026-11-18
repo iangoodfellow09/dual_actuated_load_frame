@@ -1,456 +1,69 @@
 #include <Arduino.h>
-#include <limits.h>
-
+#include <avr/interrupt.h>
+#include <util/atomic.h>
 #include "MotorController.h"
+#include "Controller.h"
 #include "Config.h"
 
+#if !defined(__AVR_ATmega2560__)
+#error "This firmware profile targets Arduino Mega 2560; validate pins/timers before porting."
+#endif
 
-static bool motorEnabledState = false;
-static MotorDirection motorDirection = MotorDirection::STOPPED;
+namespace loadframe {
+static volatile uint32_t clockLow = 0;
+static volatile uint32_t clockHigh = 0;
 
-static AxisMotionState axis1Motion;
-static AxisMotionState axis2Motion;
-
-
-static AxisMotionState *getAxisState(uint8_t axis)
-{
-    if (axis == 1)
-    {
-        return &axis1Motion;
-    }
-
-    if (axis == 2)
-    {
-        return &axis2Motion;
-    }
-
-    return nullptr;
+uint64_t deviceTimeUsFromISR() {
+    return ((static_cast<uint64_t>(clockHigh) << 32) | clockLow) * PULSE_TICK_US;
 }
 
-
-static void resetAxisMotion(
-    AxisMotionState &motion
-)
-{
-    motion.active = false;
-    motion.direction = MotorDirection::STOPPED;
-    motion.positionSteps = 0;
-    motion.targetPositionSteps = 0;
-    motion.stepsPerSecond = DEFAULT_STEP_SPS;
-    motion.stepIntervalUs = 1000000UL / DEFAULT_STEP_SPS;
-    motion.lastStepTimeUs = 0;
-    motion.lastDirectionChangeUs = 0;
+uint64_t deviceTimeUs() {
+    uint64_t time;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { time = deviceTimeUsFromISR(); }
+    return time;
 }
 
-
-void initializeMotors()
-{
-    digitalWrite(MOTOR1_EN_PIN, MOTOR_DISABLE_LEVEL);
-    digitalWrite(MOTOR2_EN_PIN, MOTOR_DISABLE_LEVEL);
-
-    pinMode(MOTOR1_EN_PIN, OUTPUT);
-    pinMode(MOTOR1_STEP_PIN, OUTPUT);
-    pinMode(MOTOR1_DIR_PIN, OUTPUT);
-
-    pinMode(MOTOR2_EN_PIN, OUTPUT);
-    pinMode(MOTOR2_STEP_PIN, OUTPUT);
-    pinMode(MOTOR2_DIR_PIN, OUTPUT);
-
-    digitalWrite(MOTOR1_STEP_PIN, LOW);
-    digitalWrite(MOTOR2_STEP_PIN, LOW);
-
-    digitalWrite(MOTOR1_DIR_PIN, MOTOR_REVERSE_LEVEL);
-    digitalWrite(MOTOR2_DIR_PIN, MOTOR_REVERSE_LEVEL);
-
-    digitalWrite(MOTOR1_EN_PIN, MOTOR_DISABLE_LEVEL);
-    digitalWrite(MOTOR2_EN_PIN, MOTOR_DISABLE_LEVEL);
-
-    motorEnabledState = false;
-    motorDirection = MotorDirection::STOPPED;
-
-    resetAxisMotion(axis1Motion);
-    resetAxisMotion(axis2Motion);
-}
-
-
-void enableMotors()
-{
-    digitalWrite(MOTOR1_EN_PIN, MOTOR_ENABLE_LEVEL);
-    digitalWrite(MOTOR2_EN_PIN, MOTOR_ENABLE_LEVEL);
-    motorEnabledState = true;
-}
-
-
-void disableMotors()
-{
-    stopMotor();
-
-    digitalWrite(MOTOR1_EN_PIN, MOTOR_DISABLE_LEVEL);
-    digitalWrite(MOTOR2_EN_PIN, MOTOR_DISABLE_LEVEL);
-
-    motorEnabledState = false;
-}
-
-
-bool motorsEnabled()
-{
-    return motorEnabledState;
-}
-
-
-bool jogMotorForward()
-{
-    if (!motorEnabledState)
-    {
-        return false;
+void initializeMotors() {
+    for (uint8_t index = 0; index < 2; ++index) {
+        // Establish inactive enable before changing the pin to OUTPUT.
+        digitalWrite(MOTOR_ENABLE_PINS[index], HIGH);
+        pinMode(MOTOR_ENABLE_PINS[index], OUTPUT);
+        digitalWrite(MOTOR_STEP_PINS[index], LOW);
+        pinMode(MOTOR_STEP_PINS[index], OUTPUT);
+        digitalWrite(MOTOR_DIR_PINS[index], LOW);
+        pinMode(MOTOR_DIR_PINS[index], OUTPUT);
     }
-
-    digitalWrite(MOTOR1_DIR_PIN, MOTOR_FORWARD_LEVEL);
-    digitalWrite(MOTOR2_DIR_PIN, MOTOR_FORWARD_LEVEL);
-
-    axis1Motion.direction = MotorDirection::FORWARD;
-    axis2Motion.direction = MotorDirection::FORWARD;
-    motorDirection = MotorDirection::FORWARD;
-
-    unsigned long now = micros();
-    axis1Motion.lastDirectionChangeUs = now;
-    axis2Motion.lastDirectionChangeUs = now;
-
-    return true;
-}
-
-
-bool jogMotorReverse()
-{
-    if (!motorEnabledState)
-    {
-        return false;
-    }
-
-    digitalWrite(MOTOR1_DIR_PIN, MOTOR_REVERSE_LEVEL);
-    digitalWrite(MOTOR2_DIR_PIN, MOTOR_REVERSE_LEVEL);
-
-    axis1Motion.direction = MotorDirection::REVERSE;
-    axis2Motion.direction = MotorDirection::REVERSE;
-    motorDirection = MotorDirection::REVERSE;
-
-    unsigned long now = micros();
-    axis1Motion.lastDirectionChangeUs = now;
-    axis2Motion.lastDirectionChangeUs = now;
-
-    return true;
-}
-
-
-void stopMotor()
-{
-    axis1Motion.targetPositionSteps = axis1Motion.positionSteps;
-    axis2Motion.targetPositionSteps = axis2Motion.positionSteps;
-
-    axis1Motion.active = false;
-    axis2Motion.active = false;
-
-    axis1Motion.direction = MotorDirection::STOPPED;
-    axis2Motion.direction = MotorDirection::STOPPED;
-
-    digitalWrite(MOTOR1_STEP_PIN, LOW);
-    digitalWrite(MOTOR2_STEP_PIN, LOW);
-
-    motorDirection = MotorDirection::STOPPED;
-}
-
-
-MotorDirection getMotorDirection()
-{
-    return motorDirection;
-}
-
-
-bool setMotorStepFrequency(
-    uint8_t axis,
-    unsigned long stepsPerSecond
-)
-{
-    if (
-        stepsPerSecond < MIN_STEP_SPS ||
-        stepsPerSecond > MAX_STEP_SPS
-    )
-    {
-        return false;
-    }
-
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr)
-    {
-        return false;
-    }
-
-    motion->stepsPerSecond = stepsPerSecond;
-    motion->stepIntervalUs = 1000000UL / stepsPerSecond;
-
-    return true;
-}
-
-
-unsigned long getMotorStepFrequency(
-    uint8_t axis
-)
-{
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr)
-    {
-        return 0;
-    }
-
-    return motion->stepsPerSecond;
-}
-
-
-bool setAxisTargetPositionSteps(
-    uint8_t axis,
-    int32_t targetPositionSteps
-)
-{
-    if (!motorEnabledState)
-    {
-        return false;
-    }
-
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr)
-    {
-        return false;
-    }
-
-    motion->targetPositionSteps = targetPositionSteps;
-    motion->active = (motion->positionSteps != motion->targetPositionSteps);
-
-    return true;
-}
-
-
-bool startMotion(
-    uint8_t axis,
-    unsigned long steps,
-    bool forward
-)
-{
-    if (!motorEnabledState || steps == 0)
-    {
-        return false;
-    }
-
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr || motion->active)
-    {
-        return false;
-    }
-
-    int64_t signedSteps = forward
-        ? static_cast<int64_t>(steps)
-        : -static_cast<int64_t>(steps);
-
-    int64_t requestedTarget =
-        static_cast<int64_t>(motion->positionSteps) + signedSteps;
-
-    if (
-        requestedTarget > INT32_MAX ||
-        requestedTarget < INT32_MIN
-    )
-    {
-        return false;
-    }
-
-    return setAxisTargetPositionSteps(
-        axis,
-        static_cast<int32_t>(requestedTarget)
-    );
-}
-
-
-int32_t getMotorPositionSteps(
-    uint8_t axis
-)
-{
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr)
-    {
-        return 0;
-    }
-
-    return motion->positionSteps;
-}
-
-
-int32_t getMotorTargetPositionSteps(
-    uint8_t axis
-)
-{
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr)
-    {
-        return 0;
-    }
-
-    return motion->targetPositionSteps;
-}
-
-
-bool zeroMotorPosition(
-    uint8_t axis
-)
-{
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr || motion->active)
-    {
-        return false;
-    }
-
-    motion->positionSteps = 0;
-    motion->targetPositionSteps = 0;
-    motion->direction = MotorDirection::STOPPED;
-
-    return true;
-}
-
-
-bool axisMotionActive(
-    uint8_t axis
-)
-{
-    AxisMotionState *motion = getAxisState(axis);
-
-    if (motion == nullptr)
-    {
-        return false;
-    }
-
-    return motion->active;
-}
-
-
-static void updateAxisMotion(
-    AxisMotionState &motion,
-    uint8_t stepPin,
-    uint8_t dirPin
-)
-{
-    if (!motion.active)
-    {
-        return;
-    }
-
-    if (motion.positionSteps == motion.targetPositionSteps)
-    {
-        motion.active = false;
-        motion.direction = MotorDirection::STOPPED;
-        return;
-    }
-
-    MotorDirection desiredDirection =
-        motion.targetPositionSteps > motion.positionSteps
-            ? MotorDirection::FORWARD
-            : MotorDirection::REVERSE;
-
-    unsigned long now = micros();
-
-    if (motion.direction != desiredDirection)
-    {
-        digitalWrite(
-            dirPin,
-            desiredDirection == MotorDirection::FORWARD
-                ? MOTOR_FORWARD_LEVEL
-                : MOTOR_REVERSE_LEVEL
-        );
-
-        motion.direction = desiredDirection;
-        motion.lastDirectionChangeUs = now;
-        return;
-    }
-
-    if (
-        static_cast<unsigned long>(now - motion.lastDirectionChangeUs) <
-        DIR_SETUP_US
-    )
-    {
-        return;
-    }
-
-    if (
-        static_cast<unsigned long>(now - motion.lastStepTimeUs) <
-        motion.stepIntervalUs
-    )
-    {
-        return;
-    }
-
-    digitalWrite(stepPin, HIGH);
-    delayMicroseconds(STEP_HIGH_US);
-    digitalWrite(stepPin, LOW);
-
-    motion.lastStepTimeUs = now;
-
-    if (desiredDirection == MotorDirection::FORWARD)
-    {
-        motion.positionSteps++;
-    }
-    else
-    {
-        motion.positionSteps--;
-    }
-
-    motion.active = (motion.positionSteps != motion.targetPositionSteps);
-
-    if (!motion.active)
-    {
-        motion.direction = MotorDirection::STOPPED;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        TCCR3A = 0;
+        TCCR3B = 0;
+        TCNT3 = 0;
+        OCR3A = F_CPU / 8UL / PULSE_TIMER_HZ - 1;
+        TIFR3 = _BV(OCF3A);
+        TCCR3B = _BV(WGM32) | _BV(CS31);
+        TIMSK3 = _BV(OCIE3A);
     }
 }
 
-
-void updateMotion()
-{
-    if (!motorEnabledState)
-    {
-        return;
-    }
-
-    updateAxisMotion(
-        axis1Motion,
-        MOTOR1_STEP_PIN,
-        MOTOR1_DIR_PIN
-    );
-
-    updateAxisMotion(
-        axis2Motion,
-        MOTOR2_STEP_PIN,
-        MOTOR2_DIR_PIN
-    );
-
-    if (axis1Motion.active && axis2Motion.active)
-    {
-        motorDirection =
-            axis1Motion.direction == axis2Motion.direction
-                ? axis1Motion.direction
-                : MotorDirection::STOPPED;
-    }
-    else if (axis1Motion.active)
-    {
-        motorDirection = axis1Motion.direction;
-    }
-    else if (axis2Motion.active)
-    {
-        motorDirection = axis2Motion.direction;
-    }
-    else
-    {
-        motorDirection = MotorDirection::STOPPED;
-    }
+void updateMotorEnables() {
+    uint8_t level = controllerCore.enabled() ? LOW : HIGH;
+    digitalWrite(MOTOR_ENABLE_PINS[0], level);
+    digitalWrite(MOTOR_ENABLE_PINS[1], level);
 }
+
+/** Fixed service tick: all pin operations are direct, bounded register writes. */
+void servicePulseInterrupt() {
+    // Falling edges first: previous STEP high lasts one 50 us tick.
+    PORTH &= ~_BV(PH5);  // Mega D8.
+    PORTB &= ~_BV(PB5);  // Mega D11.
+    if (++clockLow == 0) ++clockHigh;
+    uint8_t contacts = PINA & 0x1f;  // Mega D22..D26, high = open/tripped.
+    PulseOutput pulse = controllerCore.pulseTick(contacts);
+    uint8_t directions = pulse.direction ^ controllerCore.directionInvertMask();
+    if (directions & 1) PORTH |= _BV(PH6); else PORTH &= ~_BV(PH6);  // D9.
+    if (directions & 2) PORTB |= _BV(PB6); else PORTB &= ~_BV(PB6);  // D12.
+    if (pulse.steps & 1) PORTH |= _BV(PH5);
+    if (pulse.steps & 2) PORTB |= _BV(PB5);
+}
+}
+
+ISR(TIMER3_COMPA_vect) { loadframe::servicePulseInterrupt(); }

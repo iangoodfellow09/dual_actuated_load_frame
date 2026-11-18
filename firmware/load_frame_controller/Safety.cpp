@@ -1,13 +1,13 @@
+#include <Arduino.h>
 #include "Safety.h"
-
-
-void initializeSafety()
-{
-    // No external safety inputs are wired in this firmware version.
+#include "Config.h"
+namespace loadframe {
+void initializeSafety() {
+    pinMode(ESTOP_PIN, INPUT_PULLUP);
+    pinMode(AXIS1_MIN_PIN, INPUT_PULLUP);
+    pinMode(AXIS1_MAX_PIN, INPUT_PULLUP);
+    pinMode(AXIS2_MIN_PIN, INPUT_PULLUP);
+    pinMode(AXIS2_MAX_PIN, INPUT_PULLUP);
 }
-
-
-bool safetyFaultActive()
-{
-    return false;
+uint8_t readActiveInterlocks() { return PINA & 0x1f; }
 }

@@ -1,16 +1,12 @@
+#include <math.h>
 #include "ForceSensor.h"
-
-
-void initializeForceSensors()
-{
-    // Intentionally unused in the feed-forward firmware version.
+#include "Controller.h"
+#include "Config.h"
+namespace loadframe {
+float forceFromRaw(uint8_t channel, uint16_t raw, bool tared) {
+    if (channel > 1 || !controllerCore.calibration(channel).configured) return NAN;
+    const Calibration &fit = controllerCore.calibration(channel);
+    float force = fit.slope * (raw * controllerCore.referenceVoltage() / ADC_MAX_COUNT) + fit.intercept;
+    return force - (tared ? fit.tareN : 0.0f);
 }
-
-
-float readForceNewtons(
-    uint8_t axis
-)
-{
-    (void)axis;
-    return 0.0f;
 }

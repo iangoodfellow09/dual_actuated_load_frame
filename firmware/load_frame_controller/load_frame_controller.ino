@@ -1,45 +1,33 @@
+#include <Arduino.h>
+#include <avr/wdt.h>
 #include "Communication.h"
 #include "MotorController.h"
-#include "ForceSensor.h"
-#include "PositionSensor.h"
+#include "Acquisition.h"
 #include "Controller.h"
-#include "Trajectory.h"
 #include "Safety.h"
 
-
-void setup()
-{
-    // Motor hardware first so both DM542T drivers begin disabled.
-    initializeMotors();
-
-    // Position is step-based in this firmware version.
-    initializePositionSensors();
-
-    // Load-cell feedback is intentionally disabled for now.
-    initializeForceSensors();
-
-    initializeTrajectory();
-    initializeController();
-    initializeSafety();
-
-    initializeCommunication();
+/** Clear a prior watchdog reset before C++ initialization to avoid reset loops. */
+void disableWatchdogAtBoot() __attribute__((naked, section(".init3"), used));
+void disableWatchdogAtBoot() {
+    MCUSR = 0;
+    wdt_disable();
 }
 
+void setup() {
+    loadframe::initializeSafety();
+    loadframe::initializeMotors();
+    loadframe::initializeAcquisition();
+    loadframe::initializeCommunication();
+    // The ISR planner lease inhibits pulses at 50 ms of planner starvation;
+    // hardware watchdog resets a stalled main thread as a second local layer.
+    wdt_enable(WDTO_250MS);
+}
 
-void loop()
-{
-    // Keep serial responsive.
-    processSerialCommunication();
-
-    // Service pulses before doing trajectory math.
-    updateMotion();
-
-    // Compute the latest feed-forward sine position targets.
-    updateTrajectory();
-
-    // Forward trajectory targets to the motor position follower.
-    updateController();
-
-    // Service pulses again to minimize timing latency.
-    updateMotion();
+void loop() {
+    loadframe::updateController();
+    loadframe::serviceAcquisition();
+    loadframe::processSerialCommunication();
+    loadframe::updateController();
+    loadframe::serviceAcquisition();
+    wdt_reset();
 }

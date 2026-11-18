@@ -1,18 +1,8 @@
 #pragma once
-
-
-/*
- * ============================================================
- * SOFTWARE SAFETY STATUS
- * ============================================================
- *
- * The sine generator enforces configured displacement and pulse-
- * rate limits. This module remains a placeholder for future hard
- * limit switches, watchdogs, and sensor fault handling.
- *
- * A physical emergency stop and hardware travel protection should
- * not be replaced by this software layer.
- */
-
+#include <stdint.h>
+namespace loadframe {
+/** Configure fail-open normally-closed interlock inputs on Mega D22..D26. */
 void initializeSafety();
-bool safetyFaultActive();
+/** Bit0 emergency stop, bits1..4 axis1min/max, axis2min/max; high is active. */
+uint8_t readActiveInterlocks();
+}

@@ -1,0 +1,14 @@
+Native application validation: 2026-11-18
+
+Built executable: build/labview/LoadFrame (x86-64 ELF)
+Actual native LabVIEW Web Browser front panel loads the authenticated local UI.
+Native Connect button was clicked through X11 input; service confirmed simulation connected.
+A 12-second simulation continued with the native window minimized for 7 seconds,
+remained Running without an error, and completed normally.
+Ordinary WM_DELETE_WINDOW closed the native application and launcher with exit code 0.
+Session ready/token files were removed and no native/service processes remained.
+Runtime NI Web Server, VI Server, and Debug Server are explicitly disabled.
+Listening socket during the native test: only the Python service on 127.0.0.1.
+No physical serial ports opened; no firmware flashed or motors moved.
+
+Screenshot: native-ui.png

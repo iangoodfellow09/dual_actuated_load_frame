@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loadframe-control"
+version = "1.0.0"
+description = "Load frame acquisition, calibration, serial transport, and LabVIEW integration service"
+requires-python = ">=3.10"
+dependencies = ["pyserial>=3.5,<4"]
+
+[project.scripts]
+loadframe-service = "loadframe.service:main"
+
+[tool.setuptools]
+package-dir = {"" = "host"}
+
+[tool.setuptools.package-data]
+loadframe = ["static/*.html", "static/*.css", "static/*.js"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+ui-test = ["playwright>=1.45,<2"]
+
+[tool.setuptools.packages.find]
+where = ["host"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/host"]
+pythonpath = ["host"]

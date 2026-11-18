@@ -1,20 +1,6 @@
 #pragma once
-
-#include <Arduino.h>
-
-
-/*
- * ============================================================
- * FORCE SENSOR INTERFACE - DISABLED IN V0.3
- * ============================================================
- *
- * Load-cell feedback is intentionally not part of this firmware
- * version. These functions remain only so the project structure
- * can accept force sensing later without changing the sketch API.
- */
-
-void initializeForceSensors();
-
-float readForceNewtons(
-    uint8_t axis
-);
+#include <stdint.h>
+namespace loadframe {
+/** Convert one raw channel using the measured reference and active affine fit. */
+float forceFromRaw(uint8_t channel, uint16_t raw, bool tared);
+}

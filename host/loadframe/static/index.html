@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Load Frame</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/results.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true">↕</span><div><strong>Load Frame</strong><small>Dual actuator test control</small></div></div>
+  <div class="connection-pill" id="connection-pill"><span class="status-dot"></span><span id="connection-label">Connecting to application…</span></div>
+  <div class="top-state"><span class="muted">Machine</span><strong id="machine-state">—</strong></div>
+  <button class="stop-all" id="stop-all" type="button">■ STOP ALL<span>Electronic stop · both actuators</span></button>
+</header>
+<div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+<nav class="tabs" aria-label="Load frame workspace">
+  <button class="tab active" data-page="test" aria-current="page">Test setup</button>
+  <button class="tab" data-page="position">Position actuators</button>
+  <button class="tab" data-page="calibration">Calibrate load cells</button>
+  <button class="tab" data-page="run">Live test</button>
+  <button class="tab" data-page="results">Results</button>
+  <button class="tab" data-page="settings">Machine setup</button>
+</nav>
+<main>
+  <section class="page" id="page-test">
+    <div class="page-heading"><div><h1>Set up your test</h1><p>Choose how each actuator moves. The preview explains your settings without moving the frame.</p></div><button class="secondary" id="reset-recipe">Reset settings</button></div>
+    <section class="preset-bar" aria-label="Saved test presets"><label>Saved test<select id="recipe-presets"><option value="">Choose a saved test…</option></select></label><button class="secondary" id="load-preset">Load settings</button><label>Preset name<input id="preset-name" maxlength="80" placeholder="e.g. Slow alternating test"></label><button class="secondary" id="save-preset">Save these settings</button><span id="recipe-status" class="badge">Next test settings</span></section>
+    <div id="active-recipe-summary" class="active-summary" hidden></div>
+    <div class="setup-grid">
+      <div class="motion-controls">
+        <section class="panel sync-panel">
+          <div class="section-title"><h2>Timing between actuators</h2><span class="badge">Shared device clock</span></div>
+          <label>Synchronization<select id="sync-mode"><option value="in_phase">In phase · same cycle timing</option><option value="opposite_phase" selected>Opposite phase · half a cycle apart</option><option value="custom">Custom phase</option><option value="independent">Independent frequencies</option></select></label>
+          <div class="field-row" id="phase-row"><label>Actuator 2 phase <span class="unit">degrees</span><input id="relative-phase" type="number" min="0" max="360" step="1" value="180"></label><p class="field-note" id="phase-explanation">Half a cycle apart</p></div>
+        </section>
+        <div class="axis-cards">
+          <section class="panel axis-card axis-one">
+            <div class="section-title"><h2><span class="axis-dot one"></span>Actuator 1</h2><label class="switch"><input id="axis-1-enabled" type="checkbox" checked>Include</label></div>
+            <label>Center / offset <span class="unit">mm from zero</span><input id="axis-1-center" type="number" step="0.1" value="0"></label>
+            <label>Amplitude <span class="unit">mm each side</span><input id="axis-1-amplitude" type="number" min="0" step="0.1" value="1"></label>
+            <label>Frequency <span class="unit">Hz · cycles / second</span><input id="axis-1-frequency" type="number" min="0.001" max="10" step="0.01" value="0.5"></label>
+            <div class="axis-detail" id="axis-1-detail">2 mm peak-to-peak · 2 s per cycle</div>
+          </section>
+          <section class="panel axis-card axis-two">
+            <div class="section-title"><h2><span class="axis-dot two"></span>Actuator 2</h2><label class="switch"><input id="axis-2-enabled" type="checkbox" checked>Include</label></div>
+            <label>Center / offset <span class="unit">mm from zero</span><input id="axis-2-center" type="number" step="0.1" value="0"></label>
+            <label>Amplitude <span class="unit">mm each side</span><input id="axis-2-amplitude" type="number" min="0" step="0.1" value="1"></label>
+            <label>Frequency <span class="unit">Hz · cycles / second</span><input id="axis-2-frequency" type="number" min="0.001" max="10" step="0.01" value="0.5"></label>
+            <div class="axis-detail" id="axis-2-detail">2 mm peak-to-peak · 2 s per cycle</div>
+          </section>
+        </div>
+      </div>
+      <section class="panel preview-panel">
+        <div class="section-title"><h2>Understand the motion</h2><span class="badge preview-badge">Preview · no hardware movement</span></div>
+        <canvas id="motion-preview" aria-label="Preview of both actuator positions and their position versus time waveforms" role="img"></canvas>
+        <div class="preview-toolbar"><button class="secondary" id="preview-play" type="button">▶ Play preview</button><label class="scrub-label">Preview time<input id="preview-time" aria-label="Preview time" type="range" min="0" max="1000" value="0"></label></div>
+        <p id="motion-explanation" class="explanation" aria-live="polite"></p>
+      </section>
+    </div>
+    <section class="panel run-settings">
+      <div class="section-title"><h2>Record the test</h2><span class="muted">Both load cells are saved automatically</span></div>
+      <div class="settings-row">
+        <label>Test / specimen name<input id="specimen" maxlength="120" placeholder="e.g. Specimen A — fatigue test" value="Load frame test"></label>
+        <label>Operator<input id="operator" maxlength="120" placeholder="Name or initials"></label>
+        <label>Duration<div class="joined"><input id="duration-value" type="number" min="1" max="86400" value="60"><select id="duration-unit" aria-label="Duration units"><option value="1">seconds</option><option value="60">minutes</option><option value="3600">hours</option></select></div></label>
+        <label>Acquisition rate<select id="sample-rate"><option value="100">100 Hz per load cell</option></select></label>
+      </div>
+      <details class="force-limit-details"><summary>Force stop limits · calibrated force before tare</summary><div class="settings-row"><label>Load cell 1 minimum <span class="unit">N</span><input id="force-min-1" type="number" step="0.1" value="-100"></label><label>Load cell 1 maximum <span class="unit">N</span><input id="force-max-1" type="number" step="0.1" value="100"></label><label>Load cell 2 minimum <span class="unit">N</span><input id="force-min-2" type="number" step="0.1" value="-100"></label><label>Load cell 2 maximum <span class="unit">N</span><input id="force-max-2" type="number" step="0.1" value="100"></label></div></details>
+      <div class="output-row"><label>Results folder<input id="output-dir" placeholder="Default: Documents / LoadFrameRuns"></label><button class="primary large" id="start-test" type="button">▶ Start Test</button><button class="secondary large normal-stop" id="setup-stop" type="button">■ Stop Test</button></div>
+      <div id="readiness" class="readiness" aria-live="polite"></div>
+      <div id="draft-errors" class="draft-errors" role="status" aria-live="polite" hidden></div>
+      <div id="start-summary" class="start-summary"></div>
+      <p class="small muted" id="run-estimate"></p>
+    </section>
+  </section>
+
+  <section class="page" id="page-position" hidden>
+    <div class="page-heading"><div><h1>Position the actuators</h1><p>Move each actuator independently before a test. Hold a jog button to move; release it to stop.</p></div><div class="button-row"><button class="secondary large normal-stop" id="position-stop">■ Stop Motion</button><button class="secondary" id="zero-both">Zero both distances</button></div></div>
+    <div class="position-grid">
+      <section class="panel position-card"><h2><span class="axis-dot one"></span>Actuator 1</h2><div class="position-value"><span id="position-1">—</span><small>mm · estimated distance</small></div><div class="field-row"><label>Jog speed <span class="unit">mm / s</span><input id="jog-speed-1" type="number" min="0.01" max="20" step="0.1" value="0.5"></label><button class="secondary zero-axis" data-axis="1">Zero distance</button></div><div class="jog-buttons"><button class="jog retract" data-axis="1" data-direction="-1">− Retract<span>Hold to move</span></button><button class="jog extend" data-axis="1" data-direction="1">+ Extend<span>Hold to move</span></button></div><div class="increment-row"><label>Increment <span class="unit">mm</span><input id="increment-1" type="number" min="0.001" max="10" step="0.1" value="0.1"></label><button class="secondary step-axis" data-axis="1" data-direction="-1">Move −</button><button class="secondary step-axis" data-axis="1" data-direction="1">Move +</button></div><p class="small muted">Zero changes the displayed reference. It does not move the actuator or change machine travel limits.</p></section>
+      <section class="panel position-card"><h2><span class="axis-dot two"></span>Actuator 2</h2><div class="position-value"><span id="position-2">—</span><small>mm · estimated distance</small></div><div class="field-row"><label>Jog speed <span class="unit">mm / s</span><input id="jog-speed-2" type="number" min="0.01" max="20" step="0.1" value="0.5"></label><button class="secondary zero-axis" data-axis="2">Zero distance</button></div><div class="jog-buttons"><button class="jog retract" data-axis="2" data-direction="-1">− Retract<span>Hold to move</span></button><button class="jog extend" data-axis="2" data-direction="1">+ Extend<span>Hold to move</span></button></div><div class="increment-row"><label>Increment <span class="unit">mm</span><input id="increment-2" type="number" min="0.001" max="10" step="0.1" value="0.1"></label><button class="secondary step-axis" data-axis="2" data-direction="-1">Move −</button><button class="secondary step-axis" data-axis="2" data-direction="1">Move +</button></div><p class="small muted">Position is estimated from emitted motor steps until independent displacement sensors are installed.</p></section>
+    </div>
+    <section class="panel"><div class="section-title"><h2>Current load</h2><span class="muted">Force tare is separate from distance zero</span></div><div class="load-row"><div><span class="axis-dot one"></span>Load cell 1 <strong id="position-force-1">— N</strong><button class="secondary tare-cell" data-channel="1">Tare force 1</button></div><div><span class="axis-dot two"></span>Load cell 2 <strong id="position-force-2">— N</strong><button class="secondary tare-cell" data-channel="2">Tare force 2</button></div></div></section>
+  </section>
+
+  <section class="page" id="page-calibration" hidden>
+    <div class="page-heading"><div><h1>Calibrate the load cells</h1><p>Apply known weights and capture the voltage at each load. Each load cell has its own calibration.</p></div><label class="inline-label">Load cell<select id="cal-channel"><option value="1">1 · Actuator 1</option><option value="2">2 · Actuator 2</option></select></label></div>
+    <div class="calibration-grid"><section class="panel">
+      <div class="section-title"><h2>1. Identify the measurement chain</h2></div><label>Load cell identity<input id="cal-sensor" placeholder="FUTEK model / serial number"></label><label>Conditioner identity<input id="cal-conditioner" placeholder="Conditioner model / serial number"></label><button class="secondary" id="cal-begin">Begin new calibration</button><p class="small muted">Keep each cell's load known. A weight shared between two cells does not necessarily apply its full force to either one.</p>
+      <hr><h2>2. Apply a known weight</h2><div class="field-row"><label>Applied reference<input id="cal-load" type="number" step="any" value="0"></label><label>Units<select id="cal-unit"><option value="kg">kg mass</option><option value="g">g mass</option><option value="N">N force</option></select></label></div>
+      <div class="simulation-only" id="sim-cal-controls" hidden><button class="secondary" id="sim-apply-load">Apply this weight in simulation</button><p class="small">Simulation changes a virtual load only.</p></div>
+      <div class="cal-readout"><div><span>Live voltage</span><strong id="cal-live-voltage">— V</strong></div><div><span>Live force</span><strong id="cal-live-force">— N</strong></div></div><div class="field-row"><label>Capture window <span class="unit">seconds</span><input id="cal-window" type="number" min="0.5" max="30" step="0.5" value="2"></label><button class="primary" id="cal-capture">Capture stable reading</button></div><div id="cal-progress" class="small" aria-live="polite">Begin a calibration, capture zero, then several known loads.</div>
+      <hr><h2>3. Fit, verify, and save</h2><label>Allowed check error <span class="unit">N</span><input id="cal-tolerance" type="number" min="0.001" step="0.01" value="0.5"></label><div class="button-row"><button class="secondary" id="cal-fit">Calculate calibration</button><button class="secondary" id="cal-verify">Check with this weight</button><button class="primary" id="cal-save">Save &amp; activate</button></div><p class="small muted">Use a different check weight after fitting. Record zero and several loads in both loading and unloading directions.</p>
+    </section><section class="panel"><div class="section-title"><h2>Weight / voltage table</h2><span id="cal-active" class="badge">No calibration selected</span></div><div class="table-wrap"><table><thead><tr><th>Reference load</th><th>Force (N)</th><th>Voltage (V)</th><th>Std. dev. (V)</th><th>Samples</th></tr></thead><tbody id="cal-points"><tr><td colspan="5" class="empty">Captured points will appear here.</td></tr></tbody></table></div><canvas id="cal-chart" role="img" aria-label="Calibration voltage versus applied reference force"></canvas><div id="cal-fit-summary" class="explanation">The original captured points and fitted conversion are saved with each test.</div></section></div>
+  </section>
+
+  <section class="page" id="page-run" hidden>
+    <div class="page-heading"><div><h1 id="live-title">Live test</h1><p id="live-subtitle">Measurements stream independently of screen refresh.</p></div><button class="secondary large normal-stop" id="live-stop">■ Stop Test</button></div>
+    <div class="live-metrics"><div class="metric"><span>Load cell 1</span><strong class="one-text" id="live-force-1">— <small>N</small></strong><small id="live-voltage-1">— V</small></div><div class="metric"><span>Load cell 2</span><strong class="two-text" id="live-force-2">— <small>N</small></strong><small id="live-voltage-2">— V</small></div><div class="metric"><span>Elapsed / remaining</span><strong id="live-elapsed">00:00:00</strong><small id="live-remaining">No active test</small></div><div class="metric"><span>Acquisition / recorded scans</span><strong id="live-rate">— Hz</strong><small id="live-count">0 scans</small></div></div>
+    <section class="panel"><div class="section-title"><h2>Load versus time</h2><div class="legend"><span><i class="line one"></i>Load cell 1</span><span><i class="line two"></i>Load cell 2</span></div></div><canvas id="live-force-chart" class="live-chart" role="img" aria-label="Live measured load from both cells versus device time"></canvas><div class="progress-track"><div id="live-progress"></div></div><div class="live-status-row"><span id="live-status">No test running</span><span id="live-quality">Data quality: —</span></div></section>
+    <section class="panel"><div class="section-title"><h2>Actuator distance</h2><span class="muted">Estimated from emitted steps · dashed lines are targets</span></div><canvas id="live-position-chart" class="position-chart" role="img" aria-label="Estimated actuator distances and requested targets versus time"></canvas></section>
+    <section class="panel"><div class="section-title"><h2>Recording</h2><button class="secondary" id="live-open-folder">Open run folder</button></div><p id="live-run-dir" class="path muted">Results will be saved automatically when you start a test.</p><p class="small" id="live-error"></p></section>
+  </section>
+
+  <section class="page" id="page-results" hidden>
+    <div class="page-heading"><div><h1>Results</h1><p>Full-resolution source data are retained. Export a selected interval or channels without changing the original run.</p></div><button class="secondary" id="refresh-runs">Refresh runs</button></div>
+    <div class="results-grid"><section class="panel"><h2>Saved tests</h2><div id="run-list" class="run-list"><p class="muted">No runs loaded yet.</p></div></section><section class="panel"><h2 id="result-title">Select a saved test</h2><div id="result-summary" class="result-summary"></div><label>Run folder<input id="export-run-dir" placeholder="Choose a run from the list"></label><div class="button-row"><button class="secondary" id="results-open-folder">Open run folder</button><button class="secondary" id="results-manifest">View run details</button><button class="secondary" id="export-plot">Save live plot image</button></div><hr><h2>Export CSV</h2><div class="field-row"><label>Start time <span class="unit">seconds · blank = beginning</span><input id="export-start" type="number" min="0" step="0.1"></label><label>End time <span class="unit">seconds · blank = end</span><input id="export-end" type="number" min="0" step="0.1"></label></div><label>Output CSV path<input id="export-path" placeholder="Default: a new export file inside the run folder"></label><label>Data resolution<select id="export-resolution"><option value="">Full acquired resolution</option><option value="10">Average to 10 Hz</option><option value="1">Average to 1 Hz</option></select></label><button class="primary" id="export-csv">Export CSV</button><p class="small" id="export-status" aria-live="polite"></p><pre id="manifest-view" hidden></pre></section></div>
+  </section>
+
+  <section class="page" id="page-settings" hidden>
+    <div class="page-heading"><div><h1>Machine setup</h1><p>Connect the frame and set its mechanical calibration. These settings are separate from load-cell calibration.</p></div></div>
+    <div class="settings-grid"><section class="panel"><h2>Connection</h2><label>Device<select id="device-mode"><option value="simulation">Simulation · virtual load frame</option><option value="serial">Arduino Mega · USB serial</option></select></label><label>Serial port<select id="serial-port"><option value="">Select the Mega's port</option></select></label><div class="button-row"><button class="primary" id="connect-device">Connect</button><button class="secondary" id="disconnect-device">Disconnect</button></div><p id="device-description" class="small muted"></p><hr><h2>Protection and machine status</h2><div id="interlocks" class="readiness"></div><button class="secondary" id="reset-fault">Reset electronic stop / fault</button><p class="small muted">Reset never starts motion. The real machine reads the installed emergency-stop and limit-switch circuits.</p></section>
+    <section class="panel"><h2>Mechanical calibration</h2><p class="small muted">Enter verified mechanics and travel limits. Software distance zero does not change these limits.</p><div class="mechanics-grid"><div><h3>Actuator 1</h3><label>Steps per mm<input id="machine-1-steps" type="number" min="0.001" step="any" value="400"></label><label>Minimum travel <span class="unit">machine mm</span><input id="machine-1-min" type="number" step="0.1" value="-20"></label><label>Maximum travel <span class="unit">machine mm</span><input id="machine-1-max" type="number" step="0.1" value="20"></label><label>Maximum speed <span class="unit">mm / s</span><input id="machine-1-speed" type="number" min="0.01" step="0.1" value="5"></label></div><div><h3>Actuator 2</h3><label>Steps per mm<input id="machine-2-steps" type="number" min="0.001" step="any" value="400"></label><label>Minimum travel <span class="unit">machine mm</span><input id="machine-2-min" type="number" step="0.1" value="-20"></label><label>Maximum travel <span class="unit">machine mm</span><input id="machine-2-max" type="number" step="0.1" value="20"></label><label>Maximum speed <span class="unit">mm / s</span><input id="machine-2-speed" type="number" min="0.01" step="0.1" value="5"></label></div></div><button class="primary" id="save-mechanics">Apply mechanical settings</button><hr><h2>Establish machine reference</h2><p class="small muted">Only confirm a known physical position after following the fixture's reference procedure. This differs from zeroing the displayed distance.</p><div class="field-row"><label>Actuator<select id="reference-axis"><option value="1">1</option><option value="2">2</option></select></label><label>Known machine position <span class="unit">mm</span><input id="reference-position" type="number" step="0.1" value="0"></label><button class="secondary" id="set-reference">Confirm reference</button></div></section></div>
+  </section>
+</main>
+<footer><span id="footer-text">Load frame operator application</span><span>Distance is estimated from motor steps.</span></footer>
+<dialog id="stop-dialog"><h2>Electronic stop requested</h2><p>Both actuators are being stopped. Further motion remains inhibited until you reset the stop and start a new operation.</p><p id="stop-dialog-state">Waiting for device confirmation…</p><button class="secondary" id="close-stop-dialog">Close message</button></dialog>
+<dialog id="confirm-action-dialog"><h2 id="confirm-action-title">Confirm setup change</h2><p id="confirm-action-message"></p><div class="button-row"><button class="secondary" id="confirm-action-cancel">Cancel</button><button class="primary" id="confirm-action-accept">Continue</button></div></dialog>
+<dialog id="cal-point-dialog"><h2 id="cal-point-title">Correct calibration point</h2><label id="cal-point-force-label">Known reference force (N)<input id="cal-point-force" type="number" step="any"></label><label>Reason for this change<input id="cal-point-reason" maxlength="250" placeholder="e.g. Corrected the entered reference weight"></label><div class="button-row"><button class="secondary" id="cal-point-cancel">Cancel</button><button class="primary" id="cal-point-accept">Apply change</button></div></dialog>
+<script src="/app.js"></script>
+<script src="/results.js"></script>
+</body>
+</html>

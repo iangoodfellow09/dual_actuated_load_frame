@@ -1,0 +1,11 @@
+Using LabVIEW: "/usr/local/natinst/LabVIEW-2026-64/labview"
+LabVIEW launched successfully.
+Connection established with LabVIEW.
+
+Operation output: 
+Generated files are:
+/home/ian-goodfellow/Projects/dual-actuator-load-frame/builds/LoadFrame/LoadFrame/LoadFrame
+/home/ian-goodfellow/Projects/dual-actuator-load-frame/builds/LoadFrame/LoadFrame/LoadFrame.aliases
+/home/ian-goodfellow/Projects/dual-actuator-load-frame/builds/LoadFrame/LoadFrame/LoadFrame.conf
+
+ExecuteBuildSpec operation succeeded.

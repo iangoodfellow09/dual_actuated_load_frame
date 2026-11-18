@@ -1,15 +1,7 @@
 #pragma once
-
-
-/*
- * ============================================================
- * FEED-FORWARD POSITION COMMAND LAYER
- * ============================================================
- *
- * No load-cell or external position feedback is used.
- * The controller forwards trajectory step targets to the motor
- * pulse generator.
- */
-
-void initializeController();
+#include "ControllerCore.h"
+namespace loadframe {
+extern ControllerCore controllerCore;
+/** Service local state and update driver output levels. */
 void updateController();
+}

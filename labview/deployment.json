@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "executable": "build/labview/LoadFrame",
+  "source_vi": "labview/LoadFrame.vi",
+  "project": "labview/LoadFrame.lvproj",
+  "bootstrap": "labview/bootstrap.html",
+  "labview_path": "/usr/local/natinst/LabVIEW-2026-64/labview",
+  "minimum_labview_version": "2026 Q3",
+  "note": "Paths are relative to repository root. Built application is preferred; source VI requires the development environment and run-on-open trust for this VI.",
+  "built_and_validated": true,
+  "build_log": "docs/verification/native-build.txt",
+  "runtime_configuration": "labview/LoadFrame.runtime.conf",
+  "verified_platform": "Ubuntu 24.04, x86-64, LabVIEW Runtime 2026 Q3"
+}
