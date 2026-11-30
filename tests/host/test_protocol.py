@@ -1,7 +1,16 @@
 """Golden vectors and hostile framing exercise the actual device transport codec."""
 import pytest
 from loadframe.protocol import (Packet, MessageType, Sample, StreamDecoder, crc16,
-                                cobs_encode, cobs_decode, MAX_ENCODED, DATA)
+                                cobs_encode, cobs_decode, MAX_ENCODED, DATA, CAPS, decode_capabilities)
+
+
+@pytest.mark.parametrize('flags,contact_type', [(0x7f, 'normally_closed'), (0xff, 'normally_open'), (0x1ff, 'normally_open')])
+def test_limit_contact_profile_preserves_legacy_capabilities(flags, contact_type):
+    payload = CAPS.pack(1, 10, 2, 1, 100, 100, 100, 5, 5000, 86400000, flags, 0, 0)
+    capabilities = decode_capabilities(payload)
+    assert capabilities['limit_contact_type'] == contact_type
+    assert capabilities['emergency_stop_monitored'] == (flags != 0x1ff)
+    assert capabilities['emergency_stop_contact_type'] == ('external_power_cutoff' if flags == 0x1ff else 'normally_closed')
 
 
 def test_crc_and_cobs_vectors():

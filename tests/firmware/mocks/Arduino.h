@@ -24,3 +24,13 @@ public:
 };
 
 extern MockSerial Serial;
+inline constexpr uint8_t INPUT_PULLUP = 2;
+extern volatile uint8_t PINA;
+void pinMode(uint8_t pin, uint8_t mode);
+inline constexpr uint8_t LOW = 0, HIGH = 1, OUTPUT = 1;
+inline constexpr uint8_t PH5 = 5, PH6 = 6, PB5 = 5, PB6 = 6;
+inline constexpr uint8_t OCF3A = 1, WGM32 = 3, CS31 = 1, OCIE3A = 1;
+#define _BV(bit) (1U << (bit))
+extern volatile uint8_t PORTH, PORTB, TCCR3A, TCCR3B, TIFR3, TIMSK3;
+extern volatile uint16_t TCNT3, OCR3A;
+void digitalWrite(uint8_t pin, uint8_t level);

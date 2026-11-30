@@ -2,6 +2,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const API = '/api/v1/';
+const interactionDebug = new URLSearchParams(location.search).get('interaction_debug') === '1';
 const token = new URLSearchParams(location.search).get('token') || sessionStorage.getItem('loadFrameToken') || '';
 if (token) sessionStorage.setItem('loadFrameToken', token);
 if (location.search.includes('token=')) history.replaceState(null, '', location.pathname);
@@ -9,14 +10,53 @@ let machine = null, firstState = true, polling = false, noticeTimer = null;
 let previewPlaying = false, previewFraction = 0, previewStart = 0;
 let currentRun = null, selectedRun = null, recipeDirty = false;
 let exportJob = null;
+let uiAvailable = false;
 let recapturePoint = null, calibrationTableKey = '', savedCalibrationList = [];
+let connectionPending = null, portsSnapshot = [];
 const pickerJobs = new Map();
 const jogs = new Map();
 const COLORS = ['#176b91', '#ce7423'];
 const FIELDS = ['center', 'amplitude', 'frequency'];
+const contactProfileNote = document.createElement('p'); contactProfileNote.id = 'contact-profile-note'; contactProfileNote.className = 'small muted';
+$('interlocks').after(contactProfileNote);
+const commissioningNote = document.createElement('p'); commissioningNote.id = 'commissioning-model-note'; commissioningNote.className = 'explanation'; commissioningNote.hidden = true;
+$('reference-position').closest('.field-row').before(commissioningNote);
+const interactionDiagnostics = {stateUpdates: 0, lastStateAt: 0, lastPointer: 'none'};
+if (interactionDebug) {
+  const overlay = document.createElement('pre'); overlay.id = 'interaction-debug';
+  Object.assign(overlay.style, {position: 'fixed', left: '8px', bottom: '8px', zIndex: 100, pointerEvents: 'none', margin: 0, padding: '8px', maxHeight: 'none', background: '#10202eee', color: '#baf4d1', fontSize: '11px', whiteSpace: 'pre-wrap', maxWidth: '460px'});
+  document.body.append(overlay);
+  for (const name of ['pointerdown', 'pointerup', 'click']) document.addEventListener(name, event => {
+    interactionDiagnostics.lastPointer = `${name} ${Math.round(event.clientX)},${Math.round(event.clientY)} → ${event.target.id || event.target.tagName}`;
+  }, true);
+  setInterval(() => {
+    overlay.textContent = `View ${innerWidth} × ${innerHeight}, DPR ${devicePixelRatio}\nState #${interactionDiagnostics.stateUpdates}, age ${interactionDiagnostics.lastStateAt ? Date.now() - interactionDiagnostics.lastStateAt : '—'} ms\n${machine?.connection?.connected ? machine.connection.port || 'Simulation' : 'Disconnected'} / ${machine?.machine?.state || '—'}\n${interactionDiagnostics.lastPointer}`;
+  }, 250);
+}
+
+/* One pair of actuator cards supports motor steps and calibrated distance. */
+let positionMode = null, manualPending = false, manualProfileInitialized = false;
+const manualSpeeds = {slow: 5, medium: 25, rate50: 50, fast: 100, rate250: 250, rate375: 375, rate500: 500, rate625: 625, rate1000: 1000, rate2000: 2000, rate3500: 3500, rate5000: 5000};
+const manualSelection = {1: 'slow', 2: 'slow'};
+for (const axis of [1, 2]) {
+  const card = $(`position-${axis}`).closest('.position-card');
+  const distance = document.createElement('div'); distance.className = 'distance-controls';
+  [...card.children].filter(element => element.tagName !== 'H2').forEach(element => distance.append(element));
+  card.append(distance);
+  const controls = document.createElement('div'); controls.className = 'motor-step-controls'; controls.hidden = true;
+  controls.innerHTML = `<div class="manual-position"><strong id="manual-position-${axis}">—</strong><span>full motor steps from session start</span></div>
+    <div class="manual-speed-label">Jog / step speed <span class="unit">full motor steps / second</span></div><div class="manual-speed-options" role="group" aria-label="Actuator ${axis} speed">${Object.entries(manualSpeeds).map(([name, speed]) => `<button type="button" class="manual-speed" data-axis="${axis}" data-speed="${name}" aria-label="Actuator ${axis}: ${speed} full steps per second" aria-pressed="${name === 'slow'}">${speed}${name === 'slow' ? ' · Slow' : name === 'medium' ? ' · Medium' : name === 'fast' ? ' · Fast' : ''}</button>`).join('')}</div>
+    <div class="jog-buttons manual-jog-buttons"><button type="button" class="manual-jog retract" data-axis="${axis}" data-direction="-1">◀ Jog In<span>Retract · hold to move</span></button><button type="button" class="manual-jog extend" data-axis="${axis}" data-direction="1">Jog Out ▶<span>Extend · hold to move</span></button></div>
+    <div class="manual-increment"><label>Step amount <span class="unit">full motor steps</span><input id="manual-amount-${axis}" type="number" min="1" max="1000" step="1" value="40"></label><button type="button" class="secondary manual-step" data-axis="${axis}" data-direction="-1">Step In</button><button type="button" class="secondary manual-step" data-axis="${axis}" data-direction="1">Step Out</button></div>
+    <p id="manual-amount-note-${axis}" class="small muted">40 full motor steps = 320 STEP pulses.</p>`;
+  card.append(controls);
+}
 
 /* Add commissioning controls beside their related mechanical settings. */
 for (const axis of [1, 2]) {
+  const referenceNote = document.createElement('p');
+  referenceNote.id = `position-reference-${axis}`; referenceNote.className = 'small muted';
+  $(`position-${axis}`).closest('.position-value').after(referenceNote);
   const container = $(`machine-${axis}-speed`).closest('div');
   const accelerationLabel = document.createElement('label'); accelerationLabel.textContent = 'Acceleration limit (mm / s²)';
   const acceleration = document.createElement('input'); Object.assign(acceleration, {id: `machine-${axis}-accel`, type: 'number', min: '.001', step: '.1', value: '20'});
@@ -25,6 +65,15 @@ for (const axis of [1, 2]) {
   const invert = document.createElement('input'); Object.assign(invert, {id: `machine-${axis}-invert`, type: 'checkbox'});
   invertLabel.append(invert, document.createTextNode('Reverse motor direction mapping')); container.append(invertLabel);
 }
+const otherPortsLabel = document.createElement('label'); otherPortsLabel.className = 'switch other-ports';
+const otherPorts = document.createElement('input'); Object.assign(otherPorts, {id: 'show-other-ports', type: 'checkbox'});
+otherPortsLabel.append(otherPorts, document.createTextNode('Show other serial ports'));
+const portHint = document.createElement('p'); portHint.id = 'serial-port-hint'; portHint.className = 'small muted';
+$('serial-port').closest('label').after(otherPortsLabel, portHint);
+$('serial-port').setAttribute('aria-describedby', 'serial-port-hint');
+otherPorts.addEventListener('change', renderPorts);
+$('serial-port').addEventListener('blur', renderPorts);
+$('serial-port').addEventListener('change', () => { $('serial-port').dataset.explicitSelection = 'true'; });
 
 function number(id, label, min = -Infinity, max = Infinity) {
   const element = $(id), value = Number(element.value);
@@ -39,12 +88,14 @@ function clock(value) {
   const total = Math.max(0, Math.floor(Number(value) || 0));
   return [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60].map(v => String(v).padStart(2, '0')).join(':');
 }
-function text(id, value) { $(id).textContent = value; }
+function text(id, value) { const element = $(id), next = String(value); if (element.textContent !== next) element.textContent = next; }
+function disabled(element, value) { if (element.disabled !== !!value) element.disabled = !!value; }
 function note(message, error = false) {
-  clearTimeout(noticeTimer); text('notice', message); $('notice').hidden = false;
+  clearTimeout(noticeTimer); text('notice-message', message); $('notice').hidden = false;
   $('notice').classList.toggle('error', error);
   if (!error) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 7000);
 }
+$('notice-close').addEventListener('click', () => { clearTimeout(noticeTimer); $('notice').hidden = true; });
 async function request(path, body, timeout = 4000) {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -62,14 +113,14 @@ async function request(path, body, timeout = 4000) {
 }
 async function command(action, parameters = {}, success = '') {
   try {
-    const result = await request('command', {action, ...parameters}, action === 'start' ? 120000 : ['disconnect', 'set_adc_reference'].includes(action) ? 15000 : 4000);
+    const result = await request('command', {action, ...parameters}, action === 'start' ? 120000 : action === 'unloaded_step' ? 15000 : ['connect', 'disconnect', 'set_adc_reference'].includes(action) ? 15000 : 4000);
     if (success) note(success);
     return result.result === undefined ? result : result.result;
   } catch (error) { note(error.message, true); throw error; }
 }
 function safeAction(fn) { return (...args) => Promise.resolve().then(() => fn(...args)).catch(error => note(error.message || 'The operation could not be completed.', true)); }
 function showPage(name) {
-  if (name !== 'position') stopAllJogs();
+  if (name !== 'position') stopPositioning();
   document.querySelectorAll('.page').forEach(page => { page.hidden = page.id !== `page-${name}`; });
   document.querySelectorAll('.tab').forEach(tab => {
     const active = tab.dataset.page === name; tab.classList.toggle('active', active);
@@ -87,8 +138,183 @@ function config(index) {
 function activity() {
   const state = String(machine?.machine?.state || '').toUpperCase(), phase = machine?.phase || '';
   const automatic = !!machine?.run?.active || ['RUNNING', 'ARMED', 'STOPPING'].includes(state) || /starting|approaching|saving results|stopping/i.test(phase);
-  return {automatic, manual: state === 'MANUAL', moving: automatic || state === 'MANUAL', connected: !!machine?.connection?.connected, faulted: !!machine?.machine?.fault_mask || state === 'FAULT'};
+  const manual = state === 'MANUAL' || !!machine?.manual_steps?.motion;
+  return {automatic, manual, moving: automatic || manual, connected: uiAvailable && !!machine?.connection?.connected, faulted: !!machine?.machine?.fault_mask || state === 'FAULT'};
 }
+function connectionControls() {
+  const pending = connectionPending || (machine?.connection?.connecting ? {action: 'connect', port: machine.connection.port, mode: 'serial'} : null);
+  const operation = activity(), busy = !!pending || !uiAvailable;
+  disabled($('connect-device'), operation.connected || operation.moving || busy);
+  disabled($('disconnect-device'), !operation.connected || busy);
+  disabled($('device-mode'), operation.connected || operation.moving || busy);
+  disabled($('serial-port'), operation.connected || operation.moving || busy || $('device-mode').value !== 'serial');
+  disabled($('show-other-ports'), operation.connected || operation.moving || busy);
+  text('connect-device', pending?.action === 'connect' ? 'Connecting…' : 'Connect');
+  text('disconnect-device', pending?.action === 'disconnect' ? 'Disconnecting…' : 'Disconnect');
+  $('connect-device').setAttribute('aria-busy', String(pending?.action === 'connect'));
+  if (pending) {
+    text('connection-label', pending.action === 'connect' ? 'Connecting to controller…' : 'Disconnecting controller…');
+    text('device-description', pending.action === 'connect' ? `Opening ${pending.mode === 'serial' ? pending.port || 'the controller' : 'the virtual frame'}. A Mega may take a few seconds to restart and respond. Please wait.` : 'Stopping acquisition and releasing the controller. Please wait.');
+  }
+}
+function renderPorts() {
+  const select = $('serial-port');
+  // Changing options while a native select is open can dismiss its menu or
+  // discard the pending click. Apply discovered-port changes after it closes.
+  if (document.activeElement === select) return;
+  const selected = machine?.connection?.connected && machine.connection.port ? machine.connection.port : select.value;
+  const portOf = port => typeof port === 'string' ? port : port.device || port.port;
+  const known = port => typeof port !== 'string' && (port.known_arduino || /arduino|mega 2560/i.test(port.description || ''));
+  const usb = port => typeof port !== 'string' && (port.usb || port.vid != null) || /\/dev\/tty(?:ACM|USB)/.test(portOf(port));
+  const relevant = portsSnapshot.filter(port => known(port) || usb(port));
+  const visible = portsSnapshot.filter(port => $('show-other-ports').checked || known(port) || usb(port) || portOf(port) === selected);
+  const key = JSON.stringify(visible);
+  if (key !== select.dataset.ports) {
+    select.dataset.ports = key; select.replaceChildren(new Option("Select the Mega's port", ''));
+    visible.forEach(port => {
+      const path = portOf(port), description = typeof port === 'string' ? port : port.label || `${port.description && port.description !== 'n/a' ? port.description + ' · ' : ''}${path}`;
+      select.add(new Option(description, path));
+    });
+  }
+  const preferred = portsSnapshot.filter(port => typeof port !== 'string' && port.preferred);
+  const choice = visible.some(port => portOf(port) === selected) ? selected : select.dataset.explicitSelection !== 'true' && preferred.length === 1 ? portOf(preferred[0]) : '';
+  if (select.value !== choice) select.value = choice;
+  const hidden = portsSnapshot.length - visible.length;
+  text('serial-port-hint', relevant.length ? `${relevant.length} USB / Arduino ${relevant.length === 1 ? 'port' : 'ports'} detected.${hidden ? ` ${hidden} other serial ports hidden.` : ''}` : 'No USB Arduino is detected. Check its data cable, or show other serial ports for an unrecognized adapter.');
+}
+function manualChecks(axis) {
+  const checks = machine?.manual_readiness_by_axis?.[String(axis)] || machine?.manual_readiness || (machine?.readiness || []).filter(item => !['recipe', 'idle', 'interlocks'].includes(item.code));
+  return uiAvailable ? checks : [{code: 'application_link', ready: false, message: 'Application connection lost; wait for current controller status before positioning.'}, ...checks];
+}
+function manualBlockers(checks) {
+  const failed = new Map(checks.filter(item => !item.ready).map(item => [item.code, item]));
+  return [...failed.values()].filter(item => !item.detail_of || !failed.has(item.detail_of));
+}
+function renderManualReadiness() {
+  const operation = activity(), checks = uiAvailable ? machine?.manual_readiness || manualChecks(1) : manualChecks(1), blocked = manualBlockers(checks);
+  const container = $('position-readiness'), messages = [...new Set(blocked.map(item => item.message))];
+  const key = JSON.stringify(messages);
+  if (container.dataset.messages !== key) {
+    container.dataset.messages = key; container.replaceChildren();
+    if (messages.length) {
+      const title = document.createElement('strong'); title.textContent = 'Manual motion: checks needed'; container.append(title);
+      const list = document.createElement('ul'); messages.forEach(message => { const item = document.createElement('li'); item.textContent = message; list.append(item); }); container.append(list);
+    }
+  }
+  container.hidden = !messages.length || operation.automatic;
+  document.querySelectorAll('.jog,.step-axis').forEach(button => {
+    const axis = Number(button.dataset.axis), direction = Number(button.dataset.direction);
+    const reasons = manualBlockers(manualChecks(axis)).map(item => item.message);
+    const shift = axis === 1 ? 1 : 3, bit = 1 << (shift + (direction > 0 ? 1 : 0));
+    if ((Number(machine?.machine?.interlock_active_mask) || 0) & bit) reasons.push(`Actuator ${axis} ${direction > 0 ? 'maximum' : 'minimum'} limit is active; this direction is blocked.`);
+    const cannotMove = !operation.connected || operation.automatic || operation.faulted || reasons.length || button.classList.contains('step-axis') && operation.moving;
+    disabled(button, cannotMove);
+    button.title = reasons.join(' ') || (operation.automatic ? 'Stop the active test before manual positioning.' : '');
+  });
+  renderUnloadedCheck();
+}
+function renderUnloadedCheck() {
+  const session = machine?.manual_steps || {}, active = !!session.enabled, operation = activity();
+  if (!manualProfileInitialized && machine?.manual_steps) {
+    $('manual-resolution').value = String(session.microsteps || 8);
+    $('manual-acceleration').value = String(session.acceleration_full_steps_s2 || 400);
+    manualProfileInitialized = true;
+  }
+  if (active) { $('manual-resolution').value = String(session.microsteps); $('manual-acceleration').value = String(session.acceleration_full_steps_s2); }
+  const microsteps = Number($('manual-resolution').value) || 8, pulseLimit = session.pulse_limit || 5000;
+  const acceleration = Number($('manual-acceleration').value), maximumRate = Math.floor(pulseLimit / microsteps);
+  const profileValid = Number.isFinite(acceleration) && acceleration >= 10 && acceleration <= 100000;
+  $('manual-acceleration').classList.toggle('invalid', !profileValid);
+  text('manual-profile-summary', `${microsteps === 1 ? 'Full-step' : '8× microstepping'} · maximum ${maximumRate.toLocaleString()} full steps/s · acceleration ${compact(acceleration)} steps/s²`);
+  disabled($('manual-resolution'), active || manualPending || operation.moving);
+  disabled($('manual-acceleration'), active || manualPending || operation.moving);
+  if (!positionMode && operation.connected) positionMode = (machine.calibrations || []).every(cal => cal?.ready && cal?.calibration_id) ? 'distance' : 'steps';
+  if (active) positionMode = 'steps';
+  const stepsView = (positionMode || 'steps') === 'steps', motion = session.motion;
+  $('position-mode-steps').setAttribute('aria-pressed', String(stepsView));
+  $('position-mode-distance').setAttribute('aria-pressed', String(!stepsView));
+  disabled($('position-mode-distance'), active || operation.moving);
+  disabled($('position-mode-steps'), operation.moving);
+  $('manual-session').hidden = !stepsView; $('manual-session-note').hidden = !stepsView; $('manual-driver-settings').hidden = !stepsView;
+  document.querySelectorAll('.distance-controls').forEach(element => { element.hidden = stepsView; });
+  document.querySelectorAll('.motor-step-controls').forEach(element => { element.hidden = !stepsView; });
+  document.querySelectorAll('.position-card').forEach(element => element.classList.toggle('motor-step-mode', stepsView));
+  $('position-loads').hidden = stepsView;
+  $('zero-both').hidden = stepsView;
+  if (stepsView) $('position-readiness').hidden = true;
+  $('unloaded-banner').hidden = !active;
+  text('unloaded-banner', 'Manual motor-step control · force and physical travel limits are not verified');
+  text('manual-enable', active ? 'Disable manual control' : 'Enable manual control');
+  disabled($('manual-enable'), !operation.connected || manualPending || (!active && (operation.faulted || operation.moving || !!machine?.capture?.active || !profileValid)));
+  text('manual-session-state', manualPending ? 'Updating controls…' : !operation.connected ? 'Connection unavailable' : operation.faulted ? 'Fault · reset required' : active ? operation.moving ? 'Manual motion active' : 'Motors enabled · holding' : 'Controls disabled');
+  $('manual-session-state').classList.toggle('enabled', active);
+  text('manual-session-note', active ? 'Hold Jog In / Out to move; release to stop. Step In / Out moves the entered amount once. Stop Motion stops both axes and keeps holding enabled.' : 'Enable controls after reading the warning. Confirm the driver resolution and acceleration below; distance calibration is not required.');
+  for (const axis of [1, 2]) {
+    if (manualSpeeds[manualSelection[axis]] > maximumRate) manualSelection[axis] = 'slow';
+    const offset = active && operation.connected ? (Number(machine.machine[`position${axis}_steps`]) - session.origin_steps[axis - 1]) / session.microsteps : null;
+    text(`manual-position-${axis}`, offset == null ? '—' : format(offset, 2));
+    const input = $(`manual-amount-${axis}`), amount = Number(input.value), valid = input.value.trim() !== '' && Number.isInteger(amount) && amount >= 1 && amount <= 1000;
+    input.classList.toggle('invalid', !valid);
+    text(`manual-amount-note-${axis}`, valid ? `${amount} full motor steps = ${amount * microsteps} STEP pulses · ${manualSpeeds[manualSelection[axis]]} steps/s.` : 'Enter a whole number from 1 to 1,000 full motor steps.');
+    const baseBlocked = !active || !operation.connected || operation.faulted || manualPending || operation.automatic;
+    disabled(input, operation.moving || manualPending);
+    document.querySelectorAll(`.manual-speed[data-axis="${axis}"]`).forEach(button => {
+      const rate = manualSpeeds[button.dataset.speed];
+      button.hidden = rate > maximumRate;
+      button.setAttribute('aria-pressed', String(button.dataset.speed === manualSelection[axis]));
+      button.title = `${rate} full motor steps/s = ${rate * microsteps} STEP pulses/s${rate === maximumRate ? ' · firmware ceiling' : ''}. Acceleration limits short moves.`;
+      disabled(button, operation.moving || manualPending);
+    });
+    document.querySelectorAll(`.manual-step[data-axis="${axis}"]`).forEach(button => {
+      const shift = axis === 1 ? 1 : 3, bit = 1 << (shift + (Number(button.dataset.direction) > 0 ? 1 : 0));
+      disabled(button, baseBlocked || operation.moving || !valid || !!((machine?.machine?.interlock_active_mask || 0) & bit));
+    });
+    document.querySelectorAll(`.manual-jog[data-axis="${axis}"]`).forEach(button => {
+      const held = jogs.get(axis)?.button === button, shift = axis === 1 ? 1 : 3;
+      const bit = 1 << (shift + (Number(button.dataset.direction) > 0 ? 1 : 0));
+      disabled(button, baseBlocked || (operation.moving && !held) || !!((machine?.machine?.interlock_active_mask || 0) & bit));
+    });
+  }
+}
+$('position-mode-steps').addEventListener('click', () => { stopAllJogs(); positionMode = 'steps'; renderUnloadedCheck(); });
+$('position-mode-distance').addEventListener('click', () => { stopAllJogs(); positionMode = 'distance'; renderManualReadiness(); });
+$('manual-enable').addEventListener('click', safeAction(async () => {
+  if (manualPending) return;
+  if (machine?.manual_steps?.enabled) {
+    stopAllJogs(); manualPending = true; renderUnloadedCheck();
+    try { await command('manual_disable', {}, 'Manual controls disabled; motor holding released.'); }
+    finally { manualPending = false; renderUnloadedCheck(); }
+    return;
+  }
+  const microsteps = Number($('manual-resolution').value);
+  const acceleration = number('manual-acceleration', 'Acceleration', 10, 100000);
+  const maximumRate = Math.floor((machine?.manual_steps?.pulse_limit || 5000) / microsteps);
+  const accepted = await confirmAction('Enable manual motor movement?',
+    `Manual movement bypasses load-cell calibration. Calibrated force stops and physical travel limits are not verified, so movement can damage the actuators or fixture.
+
+Use only with the mechanism unloaded and clear, and keep your physical E-stop available. Jog stops when released; a Step click completes the amount entered. Confirm BOTH physical drivers are set to ${microsteps === 1 ? "full-step (SW5–SW8 all ON)" : "8× microstepping (OFF/OFF/ON/ON)"}. One full motor step uses ${microsteps} STEP ${microsteps === 1 ? "pulse" : "pulses"}. Check direction with a small step.
+
+This profile allows up to ${maximumRate.toLocaleString()} full steps/s with acceleration ${acceleration.toLocaleString()} steps/s². Reaching maximum speed takes about ${(maximumRate / acceleration).toFixed(2)} s from rest. High rates and acceleration are unqualified and may stall the motors.
+
+Enabling requests motor holding and clears distance references. Normal automatic tests remain locked.`,
+    'I understand · enable motors');
+  if (!accepted) return;
+  manualPending = true; renderUnloadedCheck();
+  try { await command('manual_enable', {warning_acknowledged: true, unloaded_clear: true, driver_setting_confirmed: true, microsteps, acceleration_full_steps_s2: acceleration}, 'Manual controls enabled. Start with Slow and a small step.'); }
+  finally { manualPending = false; renderUnloadedCheck(); }
+}));
+$('manual-resolution').addEventListener('change', renderUnloadedCheck);
+$('manual-acceleration').addEventListener('input', renderUnloadedCheck);
+for (const axis of [1, 2]) $(`manual-amount-${axis}`).addEventListener('input', renderUnloadedCheck);
+document.querySelectorAll('.manual-speed').forEach(button => button.addEventListener('click', () => { manualSelection[Number(button.dataset.axis)] = button.dataset.speed; renderUnloadedCheck(); }));
+document.querySelectorAll('.manual-step').forEach(button => button.addEventListener('click', safeAction(async () => {
+  if (manualPending || button.disabled) return;
+  const axis = Number(button.dataset.axis), amount = number(`manual-amount-${axis}`, 'Step amount', 1, 1000);
+  if (!Number.isInteger(amount)) throw new Error('Step amount must be a whole number of full motor steps.');
+  manualPending = true; renderUnloadedCheck();
+  try { await command('manual_step', {control_id: machine.manual_steps.control_id, motion_epoch: machine.manual_steps.motion_epoch, axis, direction: Number(button.dataset.direction), full_steps: amount, speed: manualSelection[axis]}); }
+  finally { manualPending = false; renderUnloadedCheck(); }
+})));
 function confirmAction(title, message, accept = 'Continue') {
   return new Promise(resolve => {
     const dialog = $('confirm-action-dialog');
@@ -127,7 +353,7 @@ function renderDraftStatus() {
   for (const id of [1, 2].flatMap(n => [`axis-${n}-center`, `axis-${n}-amplitude`, `axis-${n}-frequency`, `force-min-${n}`, `force-max-${n}`])) { $(id)?.classList.remove('invalid'); if ($(id)) delete $(id).dataset.draftInvalid; }
   for (const error of errors) for (const id of error.fields || []) if ($(id)) { $(id).dataset.draftInvalid = 'true'; $(id).classList.add('invalid'); }
   $('draft-errors').replaceChildren(); errors.forEach(error => { const p = document.createElement('p'); p.textContent = error.message; $('draft-errors').append(p); }); $('draft-errors').hidden = !errors.length;
-  const checks = (machine?.readiness || []).filter(item => item.code !== 'recipe');
+  const checks = (machine?.readiness || []).filter(item => item.code !== 'recipe').map(item => item.code === 'connection' && !uiAvailable ? {...item, ready: false, message: 'Application connection lost; controller status is unknown'} : item);
   checks.push({ready: !errors.length, message: errors.length ? 'Correct the highlighted next-test settings' : 'Next-test motion and force limits are valid'});
   renderChecklist('readiness', checks);
   $('start-test').disabled = !state.connected || state.moving || !checks.every(item => item.ready);
@@ -317,7 +543,7 @@ function selectedCalibration() {
 }
 function renderCalibration() {
   const channel = Number($('cal-channel').value), cal = selectedCalibration(), latest = machine?.latest || {}, points = cal?.points || [];
-  const active = machine?.calibrations?.[channel - 1], draft = machine?.calibration_drafts?.[channel - 1], busy = activity().moving;
+  const active = machine?.calibrations?.[channel - 1], draft = machine?.calibration_drafts?.[channel - 1], busy = !activity().connected || activity().moving;
   text('cal-live-voltage', `${format(latest[`cell${channel}_voltage_V`], 4)} V`);
   text('cal-live-force', `${format(latest[`cell${channel}_force_N`], 3)} N`);
   $('sim-cal-controls').hidden = !machine?.connection?.simulated;
@@ -363,12 +589,14 @@ function renderCalibration() {
   drawCalibration();
 }
 function renderChecklist(containerId, entries) {
-  const container = $(containerId); container.replaceChildren();
-  for (const entry of entries || []) { const span = document.createElement('span'); span.className = `ready-item${entry.ready ? '' : ' blocked'}`; span.textContent = entry.message || entry.code; container.append(span); }
+  const container = $(containerId), key = JSON.stringify(entries || []);
+  if (container.dataset.entries === key) return;
+  container.dataset.entries = key; container.replaceChildren();
+  for (const entry of entries || []) { const span = document.createElement('span'); span.className = `ready-item${entry.neutral ? ' neutral' : entry.ready ? '' : ' blocked'}`; span.textContent = entry.message || entry.code; container.append(span); }
 }
 function faultMessages(mask) {
   const definitions = [
-    [1, 'Emergency-stop circuit open', 'Release/check the physical stop circuit, establish references if required, then reset.'],
+    [1, 'Emergency-stop circuit open', 'Release/check the physical stop circuit, reset the fault, then verify or establish the physical references.'],
     [2, 'Actuator 1 minimum limit', 'Inspect the minimum-travel switch and move away only using the commissioned recovery procedure.'],
     [4, 'Actuator 1 maximum limit', 'Inspect the maximum-travel switch and move away using the commissioned recovery procedure.'],
     [8, 'Actuator 2 minimum limit', 'Inspect the minimum-travel switch and move away using the commissioned recovery procedure.'],
@@ -424,33 +652,46 @@ function pointAction(channel, index, operation) {
   $('cal-point-accept').addEventListener('click', apply); $('cal-point-cancel').addEventListener('click', finish); dialog.addEventListener('cancel', cancel); dialog.showModal();
 }
 function updateState(value) {
+  uiAvailable = true;
   machine = value;
+  interactionDiagnostics.stateUpdates++; interactionDiagnostics.lastStateAt = Date.now();
   const connection = value.connection || {}, status = value.machine || {}, latest = value.latest || {}, run = value.run || {};
   const machineState = typeof status === 'string' ? status : status.state || status.name || 'Disconnected';
   const phase = machineState === 'MANUAL' ? 'Manual positioning' : !value.phase || /^(Connected\/Disarmed|Disconnected)$/.test(value.phase) ? machineState : value.phase;
   const connected = !!connection.connected, simulated = !!connection.simulated;
+  if (connected && $('device-mode').value !== (simulated ? 'simulation' : 'serial')) $('device-mode').value = simulated ? 'simulation' : 'serial';
   $('connection-pill').classList.toggle('connected', connected); $('connection-pill').classList.toggle('simulated', connected && simulated);
   text('connection-label', connected ? simulated ? 'SIMULATION · virtual frame' : `Arduino Mega · ${connection.port || 'connected'}` : 'Frame disconnected');
   text('machine-state', String(phase).replaceAll('_', ' '));
   text('device-description', connected ? simulated ? 'Virtual inputs and motors. No physical frame is controlled.' : 'Arduino Mega connected. Voltage inputs and interlocks are read on the controller.' : 'Choose simulation to explore the complete workflow, or connect the Arduino Mega.');
   text('footer-text', connected && simulated ? 'SIMULATION — virtual loads and motor motion' : 'Load frame operator application');
   for (const i of [1, 2]) {
-    text(`position-${i}`, format(latest[`axis${i}_position_est_mm`], 3));
+    const referenced = connected && !value.mechanical_setup_required && !!(Number(status.reference_mask) & (1 << (i - 1)));
+    text(`position-${i}`, referenced ? format(latest[`axis${i}_position_est_mm`], 3) : '—');
+    text(`position-reference-${i}`, !connected ? 'Connect the controller to read position.' : referenced ? 'Physical reference established · position estimated from motor steps.' : `Not referenced · controller counter ${Number(status[`position${i}_steps`] ?? 0).toLocaleString()} steps. Establish the known physical position in Machine setup.`);
     text(`position-force-${i}`, `${format(latest[`cell${i}_net_force_N`], 3)} N`);
     text(`live-force-${i}`, `${format(latest[`cell${i}_net_force_N`], 3)} N`);
     text(`live-voltage-${i}`, `${format(latest[`cell${i}_voltage_V`], 4)} V`);
   }
   const contactNames = ['Emergency-stop circuit · D22', 'Actuator 1 minimum limit · D23', 'Actuator 1 maximum limit · D24', 'Actuator 2 minimum limit · D25', 'Actuator 2 maximum limit · D26'];
-  const contacts = connected ? contactNames.map((name, index) => ({ready: !(status.interlock_active_mask & (1 << index)), message: `${name}: ${status.interlock_active_mask & (1 << index) ? 'open / tripped' : 'closed / healthy'}`})) : [];
+  const limitsNO = (value.capabilities?.limit_contact_type || connection.capabilities?.limit_contact_type) === 'normally_open';
+  const stopMonitored = (value.capabilities?.emergency_stop_monitored ?? connection.capabilities?.emergency_stop_monitored) !== false;
+  text('contact-profile-note', !connected ? 'Connect the controller to read its contact profile.' : simulated ? 'These are simulated protection inputs.' : (stopMonitored ? 'D22 monitors an NC stop contact. ' : 'The physical E-stop cuts actuator power directly; its state is not available to Arduino. Use GUI Stop All before restoring power, then verify position references. ') + (limitsNO ? 'D23–D26 use NO contacts that close at the limits. An open input does not establish switch installation.' : 'This firmware uses NC travel-limit contacts.'));
+  $('commissioning-model-note').hidden = !value.commissioning_draft;
+  if (value.commissioning_draft) text('commissioning-model-note', 'Provisional step-count model: ' + value.commissioning_draft.axes.map(axis => `actuator ${axis.axis}, 0–${axis.full_stroke_steps} steps, proposed midpoint ${axis.proposed_current_reference_steps} steps`).join('; ') + '. Draft only; not applied to the controller. The millimeter scale is unknown.');
+  const contacts = connected ? contactNames.map((name, index) => {
+    if (!index && !stopMonitored) return {ready: true, neutral: true, message: 'Physical E-stop: external actuator power cutoff · not monitored by Arduino'};
+    const active = !!(status.interlock_active_mask & (1 << index)), normallyOpen = index > 0 && limitsNO;
+    return {ready: !active, message: `${name} · ${normallyOpen ? 'NO' : 'NC'}: ${normallyOpen ? active ? 'closed / limit reached' : 'open / not triggered' : active ? 'open / tripped' : 'closed / healthy'}`};
+  }) : [];
   renderChecklist('interlocks', [...contacts, ...(value.readiness || []).filter(item => ['reference', 'axes', 'fault'].includes(item.code))]);
   const operation = activity(), running = operation.automatic;
+  const resetBlocked = !connected || operation.moving || !!(status.interlock_active_mask & 1);
+  disabled($('reset-fault'), resetBlocked);
+  $('reset-fault').title = status.interlock_active_mask & 1 ? 'D22 is still open. Install/check the normally closed emergency-stop circuit before Reset.' : !connected ? 'Connect the controller first.' : '';
   document.querySelectorAll('.normal-stop').forEach(button => { button.disabled = !connected || !operation.moving; });
-  document.querySelectorAll('.jog').forEach(button => { button.disabled = !connected || operation.automatic || operation.faulted; });
-  document.querySelectorAll('.step-axis,.zero-axis,#zero-both,#save-mechanics,#set-reference,.tare-cell').forEach(button => { button.disabled = !connected || operation.moving; });
-  $('connect-device').disabled = connected || operation.moving;
-  $('disconnect-device').disabled = !connected;
-  $('device-mode').disabled = connected || operation.moving;
-  $('serial-port').disabled = connected || operation.moving || $('device-mode').value !== 'serial';
+  document.querySelectorAll('.zero-axis,#zero-both,#save-mechanics,#set-reference,.tare-cell').forEach(button => { disabled(button, !connected || operation.moving); });
+  connectionControls(); renderManualReadiness();
   const faulted = String(machineState).toLowerCase().includes('fault') || !!status.fault;
   if ($('stop-dialog').open) text('stop-dialog-state', !connected ? 'Connection unavailable. Device state is unknown.' : faulted ? 'Device reports motion inhibited. Reset is required before another operation.' : `Device state: ${machineState}`);
   const elapsed = run.elapsed_s ?? latest.elapsed_s ?? 0, duration = run.duration_s ?? value.recipe?.duration_s ?? 0;
@@ -488,12 +729,7 @@ function updateState(value) {
     if (job.status === 'error') note(job.error, true);
     else if (!job.result?.cancelled && job.result?.path) { $(targetId).value = job.result.path; $(targetId).dispatchEvent(new Event('input', {bubbles: true})); }
   }
-  const ports = value.ports || []; const select = $('serial-port'), selected = select.value;
-  if (JSON.stringify(ports) !== select.dataset.ports) {
-    select.dataset.ports = JSON.stringify(ports); select.replaceChildren(new Option("Select the Mega's port", ''));
-    ports.forEach(port => select.add(new Option(typeof port === 'string' ? port : `${port.description || port.device || port.port} · ${port.device || port.port}`, typeof port === 'string' ? port : port.device || port.port)));
-    select.value = selected || connection.port || '';
-  }
+  portsSnapshot = value.ports || []; renderPorts();
   const rates = value.capabilities?.supported_rates_hz || connection.capabilities?.supported_rates_hz || value.capabilities?.supported_rates || value.supported_rates || [100];
   if (JSON.stringify(rates) !== $('sample-rate').dataset.rates) {
     const selectedRate = $('sample-rate').value; $('sample-rate').dataset.rates = JSON.stringify(rates); $('sample-rate').replaceChildren();
@@ -522,23 +758,39 @@ async function pollState() {
   polling = true;
   try { await request('state', null, 2000); }
   catch (error) {
+    uiAvailable = false;
     text('connection-label', 'Application connection lost'); $('connection-pill').classList.remove('connected');
-    $('start-test').disabled = true; stopAllJogs();
+    stopAllJogs(); connectionControls(); renderManualReadiness(); renderDraftStatus(); renderCalibration();
+    document.querySelectorAll('.zero-axis,#zero-both,#save-mechanics,#set-reference,.tare-cell,#reset-fault').forEach(button => disabled(button, true));
+    for (const i of [1, 2]) {
+      text(`position-${i}`, '—'); text(`position-reference-${i}`, 'Position unavailable · application connection lost.');
+      text(`position-force-${i}`, '— N'); text(`live-force-${i}`, '— N'); text(`live-voltage-${i}`, '— V');
+    }
+    text('cal-live-voltage', '— V'); text('cal-live-force', '— N');
     text('machine-state', 'State unknown');
     if ($('stop-dialog').open) text('stop-dialog-state', 'Application connection lost. Device state is unknown.');
   } finally { polling = false; }
 }
 
 $('connect-device').addEventListener('click', safeAction(async () => {
+  if (connectionPending) return;
   const mode = $('device-mode').value, port = $('serial-port').value;
   if (mode === 'serial' && !port) { note('Select the Arduino Mega serial port.', true); return; }
-  await command('connect', {mode, port}, mode === 'simulation' ? 'Virtual load frame connected. All motion and loads are simulated.' : 'Arduino Mega connected.');
-  if (machine?.recipe) loadRecipe(machine.recipe); showPage('test');
+  connectionPending = {action: 'connect', mode, port}; connectionControls();
+  try {
+    await command('connect', {mode, port}, mode === 'simulation' ? 'Virtual load frame connected. All motion and loads are simulated.' : 'Arduino Mega connected.');
+    if (machine?.recipe) loadRecipe(machine.recipe);
+    if (activity().faulted) { showPage('settings'); note('Arduino Mega connected. Motion is blocked; review the protection and machine status below.', true); }
+    else showPage('test');
+  } finally { connectionPending = null; if (machine) updateState(machine); else connectionControls(); }
 }));
-$('device-mode').addEventListener('change', () => { $('serial-port').disabled = activity().connected || $('device-mode').value !== 'serial'; });
+$('device-mode').addEventListener('change', connectionControls);
 $('disconnect-device').addEventListener('click', safeAction(async () => {
+  if (connectionPending) return;
   if (activity().moving && !await confirmAction('Stop and disconnect?', 'The current motion will stop and any active recording will be saved before the device is disconnected.', 'Stop, save & disconnect')) return;
-  stopAllJogs(); await command('disconnect', {stop_and_save: true}, 'Device disconnected.');
+  connectionPending = {action: 'disconnect'}; connectionControls();
+  try { stopAllJogs(); await command('disconnect', {stop_and_save: true}, 'Device disconnected.'); }
+  finally { connectionPending = null; if (machine) updateState(machine); else connectionControls(); }
 }));
 $('reset-fault').addEventListener('click', safeAction(() => command('reset_fault', {}, 'Reset requested. Check readiness before starting a new operation.')));
 $('save-mechanics').addEventListener('click', safeAction(async () => {
@@ -573,9 +825,38 @@ document.querySelectorAll('.step-axis').forEach(button => button.addEventListene
 function stopJog(axis) {
   const jog = jogs.get(axis); if (!jog) return;
   clearInterval(jog.timer); jog.button.classList.remove('held'); jogs.delete(axis);
-  request('command', {action: 'jog_stop', axis}, 1000).catch(() => {});
+  request('command', jog.manual ? {action: 'manual_stop', axis, jog_id: jog.identity} : {action: 'jog_stop', axis}, 1000).catch(() => {});
 }
 function stopAllJogs() { [...jogs.keys()].forEach(stopJog); }
+function stopPositioning() {
+  stopAllJogs();
+  if (machine?.manual_steps?.enabled) request('command', {action: 'manual_stop'}, 1000).catch(() => {});
+}
+function startManualJog(button) {
+  if (button.disabled) return;
+  const axis = Number(button.dataset.axis), session = machine?.manual_steps;
+  if (!session?.enabled) return;
+  stopAllJogs();
+  const identity = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const data = {action: 'manual_jog', control_id: session.control_id, motion_epoch: session.motion_epoch, jog_id: identity,
+    axis, direction: Number(button.dataset.direction), speed: manualSelection[axis]};
+  let inFlight = false;
+  const renew = async () => {
+    if (inFlight || !jogs.has(axis)) return;
+    inFlight = true;
+    try { await request('command', data, 750); }
+    catch (error) { stopJog(axis); note(error.message, true); }
+    finally { inFlight = false; }
+  };
+  button.classList.add('held');
+  jogs.set(axis, {button, identity, manual: true, timer: setInterval(renew, 70)}); renew();
+}
+document.querySelectorAll('.manual-jog').forEach(button => {
+  button.addEventListener('pointerdown', event => { event.preventDefault(); button.setPointerCapture?.(event.pointerId); startManualJog(button); });
+  ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'].forEach(name => button.addEventListener(name, () => stopJog(Number(button.dataset.axis))));
+  button.addEventListener('keydown', event => { if ([' ', 'Enter'].includes(event.key)) { event.preventDefault(); if (!event.repeat) startManualJog(button); } });
+  button.addEventListener('keyup', event => { if ([' ', 'Enter'].includes(event.key)) stopJog(Number(button.dataset.axis)); });
+});
 function startJog(button) {
   if (button.disabled) return;
   const axis = Number(button.dataset.axis); stopJog(axis);
@@ -595,8 +876,8 @@ document.querySelectorAll('.jog').forEach(button => {
   button.addEventListener('keyup', event => { if ([' ', 'Enter'].includes(event.key)) stopJog(Number(button.dataset.axis)); });
   button.addEventListener('blur', () => stopJog(Number(button.dataset.axis)));
 });
-window.addEventListener('blur', stopAllJogs);
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopAllJogs(); });
+window.addEventListener('blur', stopPositioning);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopPositioning(); });
 window.addEventListener('pagehide', () => { stopAllJogs(); fetch(API + 'command', {method: 'POST', headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'stop'}), keepalive: true}).catch(() => {}); });
 $('start-test').addEventListener('click', safeAction(async () => {
   $('start-test').disabled = true;

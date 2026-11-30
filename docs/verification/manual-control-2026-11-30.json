@@ -1,0 +1,73 @@
+{
+  "date": "2026-11-30",
+  "firmware_uploaded": "0.4.4",
+  "connected_to_real_mega": true,
+  "manual_control": {
+    "enabled": true,
+    "microsteps": 8,
+    "speeds": {
+      "slow": 5,
+      "medium": 25,
+      "fast": 100
+    },
+    "maximum_increment": 1000,
+    "motion": null,
+    "motion_epoch": 0,
+    "control_id": "84f0646e7f30c45842a016ab",
+    "origin_steps": [
+      0,
+      0
+    ]
+  },
+  "machine": {
+    "device_time_us": 76069800,
+    "state_code": 1,
+    "fault_mask": 0,
+    "enabled": 1,
+    "acq_active": 1,
+    "axis_config_mask": 3,
+    "reference_mask": 3,
+    "calibration_mask": 0,
+    "force_limit_mask": 0,
+    "wiring_confirmed": 1,
+    "interlock_active_mask": 0,
+    "run_token": 0,
+    "sample_seq": 7542,
+    "rate_hz": 100,
+    "adc_reference_V": 5.0,
+    "position1_steps": 95,
+    "position2_steps": 2313,
+    "target1_steps": 95,
+    "target2_steps": 2313,
+    "display_zero1_steps": 0,
+    "display_zero2_steps": 0,
+    "steps_per_mm1": 1.0,
+    "steps_per_mm2": 1.0,
+    "calibration_id1": 0,
+    "calibration_id2": 0,
+    "scheduled_scans": 7542,
+    "acquired_scans": 7542,
+    "overrun_count": 0,
+    "rx_error_count": 0,
+    "tx_drop_count": 0,
+    "final_sample_seq": 0,
+    "final_acq_time_us": 0,
+    "raw1": 204,
+    "raw2": 202,
+    "state": "IDLE",
+    "simulated": false
+  },
+  "validation": {
+    "host_tests_passed": 94,
+    "production_core_pty_tests_passed": 21,
+    "operator_ui_tests_passed": 25,
+    "firmware_core_uart_gpio_motor_adapter_sanitizers": "passed; firmware unchanged by manual GUI revision"
+  },
+  "physical_observations": {
+    "both_motors_hold": true,
+    "40_full_motor_step_check_worked": true,
+    "force_calibration_verified": false,
+    "physical_distance_scale_verified": false
+  },
+  "GUI_revision": "Warning before enable; per-axis hold-to-jog; 1\u20131000 full-step increments; Slow 5/Medium 25/Fast 100 full steps/s; 8 pulses/full step; release/focus/tab/lease cancellation"
+}

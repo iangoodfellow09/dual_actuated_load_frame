@@ -54,6 +54,8 @@ def sample_values(sample: Sample, calibrations: list[Calibration | None], config
             forces.append(None)
             net.append(None)
     positions = [sample.position1_steps, sample.position2_steps]
+    referenced = [bool(sample.quality & int(Quality.REFERENCE1_VALID)),
+                  bool(sample.quality & int(Quality.REFERENCE2_VALID))]
     return {
         "cell1_adc_raw": raws[0], "cell2_adc_raw": raws[1],
         "cell1_voltage_V": volts[0] if sample.quality & 1 else None,
@@ -61,11 +63,11 @@ def sample_values(sample: Sample, calibrations: list[Calibration | None], config
         "cell1_force_N": forces[0], "cell2_force_N": forces[1],
         "cell1_net_force_N": net[0], "cell2_net_force_N": net[1],
         "axis1_position_est_steps": positions[0], "axis2_position_est_steps": positions[1],
-        "axis1_position_est_mm": (positions[0] - zeros_steps[0]) / configs[0].steps_per_mm,
-        "axis2_position_est_mm": (positions[1] - zeros_steps[1]) / configs[1].steps_per_mm,
+        "axis1_position_est_mm": (positions[0] - zeros_steps[0]) / configs[0].steps_per_mm if referenced[0] else None,
+        "axis2_position_est_mm": (positions[1] - zeros_steps[1]) / configs[1].steps_per_mm if referenced[1] else None,
         "axis1_target_steps": sample.target1_steps, "axis2_target_steps": sample.target2_steps,
-        "axis1_target_mm": (sample.target1_steps - zeros_steps[0]) / configs[0].steps_per_mm,
-        "axis2_target_mm": (sample.target2_steps - zeros_steps[1]) / configs[1].steps_per_mm,
+        "axis1_target_mm": (sample.target1_steps - zeros_steps[0]) / configs[0].steps_per_mm if referenced[0] else None,
+        "axis2_target_mm": (sample.target2_steps - zeros_steps[1]) / configs[1].steps_per_mm if referenced[1] else None,
         "machine_state": sample.state, "quality_flags": sample.quality,
     }
 
@@ -126,7 +128,7 @@ class RunLogger:
             "position_source": "emitted_step_estimate", "zeros_steps": self.zeros_steps,
             "tares_N": self.tares_N, "parts": [], "sample_count": 0,
             "calibration_ids": [cal.calibration_id if cal else None for cal in calibrations],
-            "firmware_expected_version": "0.4.0", "firmware_version_verified": False,
+            "firmware_expected_version": "0.4.4", "firmware_version_verified": False,
             "firmware_identity_note": "Protocol v1 controller does not report a firmware build identity",
             "flush_interval_s": 1.0, "maximum_unflushed_data_window": "up to one second plus filesystem buffering; fsync at each flush",
         }

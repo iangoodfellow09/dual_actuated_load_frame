@@ -143,6 +143,9 @@ def decode_capabilities(payload: bytes) -> dict:
               "axis_config_mask", "calibration_mask")
     result = dict(zip(fields, CAPS.unpack(payload)))
     result["board"] = "Arduino Mega 2560" if result["board_code"] == 1 else "Unknown controller"
+    result["limit_contact_type"] = "normally_open" if result["feature_flags"] & 0x80 else "normally_closed"
+    result["emergency_stop_monitored"] = not bool(result["feature_flags"] & 0x100)
+    result["emergency_stop_contact_type"] = "normally_closed" if result["emergency_stop_monitored"] else "external_power_cutoff"
     # Firmware v1 currently advertises a single qualified profile, not an arbitrary range.
     result["supported_rates_hz"] = [result["maximum_rate_hz"]]
     return result

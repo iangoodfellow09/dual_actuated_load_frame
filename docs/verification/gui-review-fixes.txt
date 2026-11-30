@@ -1,0 +1,39 @@
+GUI review fix verification — 2026-11-18
+
+Final automated regression command:
+  PYTHONPATH=host:/tmp/loadframe-ui-tools pytest -q tests/host tests/integration tests/ui
+Result: 90 passed in 51.24s
+Includes host validation, serial/launcher integration, and actual Chromium operator workflows.
+
+Firmware validation:
+  bash tests/firmware/run_native_tests.sh
+Result: passed, including ASan/UBSan controller and production Communication.cpp tests.
+  python3 scripts/package_firmware.py
+Result: Mega 2560/ATmega2560 compile passed; 30,620 bytes flash, 3,737 bytes global RAM.
+  python3 scripts/package_firmware.py --verify dist/firmware/load-frame-mega2560-v0.4.0.zip
+Result: verified all 29 listed files, source digest, Intel HEX, and checksums.
+Desktop ZIP checksum also verified; exact match with repository artifact.
+ZIP SHA256: 9536de682f384e28592e271f70a9c6f3ef07979c8a8ad522b7c88f48b0dcbb02
+
+Actual native LabVIEW checks after the GUI fixes:
+- Opened build/labview/LoadFrame through the normal launcher.
+- Clicked Connect inside the native window; service confirmed labeled simulation.
+- Checked motion preview, next-test summary, and A0/A1 input instructions in the GUI.
+- Clicked Browse in the native GUI. Fixed inherited Snap GTK/schema/pixbuf paths
+  discovered by this check; the chooser now uses system GTK on the native X11 display.
+- Opened the actual results-folder chooser, then cancelled with Escape.
+  Service returned complete/cancelled with no selected path.
+- Entered a 1 mm finite move at 0.05 mm/s through Position Actuators.
+  Service confirmed MANUAL; clicked Stop Motion in the native window.
+  Service confirmed IDLE with fault_mask 0.
+- Normal native close/relaunch cleaned its service and private session files.
+- Startup error dialogs use the same corrected environment and have regression coverage.
+
+Screenshots:
+  reviewed-test-setup.png
+  reviewed-position.png
+Earlier native minimized-run/lifecycle evidence remains in native-runtime.txt.
+
+No physical serial port was opened, no firmware flashed, and no real motors moved.
+These checks do not qualify physical voltage accuracy, switch/stop behavior,
+mechanical calibration, higher scan rates, or a real 24-hour endurance run.

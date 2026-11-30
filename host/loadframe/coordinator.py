@@ -23,6 +23,7 @@ from .calibration import Calibration, CalibrationPoint, atomic_json, demo_calibr
 from .device import Device, SerialDevice, SimulatedDevice, serial_ports
 from .errors import DeviceError, LoadFrameError, RecordingError, ValidationError
 from .models import AxisConfig, Recipe, axis_index, finite
+from .manual import ManualControl
 from .protocol import EventCode, MachineState, Opcode, Sample
 from .recording import RunLogger, export_csv, sample_values
 
@@ -40,6 +41,9 @@ class Coordinator:
         self.require_ui_health = require_ui_health
         self.device: Device | None = None
         self.configs = [AxisConfig(), AxisConfig()]
+        self.commissioning_draft: dict[str, Any] | None = None
+        self.unloaded_check: dict[str, Any] | None = None
+        self._mechanics_need_reapply = False
         self.recipe = Recipe()
         self.calibrations: list[Calibration | None] = [None, None]
         self.calibration_drafts: list[Calibration | None] = [None, None]
@@ -60,6 +64,8 @@ class Coordinator:
         self._capture_request: dict[str, Any] = {}
         self._lock = threading.RLock()
         self._operations = threading.Lock()
+        self.manual_control = ManualControl(self)
+        self._connecting = False
         self._generation = 0
         self._inbox: queue.Queue[tuple[int, str, Any]] = queue.Queue(maxsize=4096)
         self._stop = threading.Event()
@@ -99,6 +105,28 @@ class Coordinator:
                 self.recipe.validate_motion(self.configs)
         except (OSError, ValueError, KeyError, TypeError, LoadFrameError) as exc:
             self.error = f"Saved settings need review: {exc}"
+        # A proposed step-count model is informational. It never supplies a
+        # physical mm scale, a device configuration, or a position reference.
+        draft_path = self.state_dir / "commissioning-draft.json"
+        if draft_path.exists():
+            try:
+                draft = json.loads(draft_path.read_text())
+                axes = draft["axes"]
+                if len(axes) != 2 or draft.get("units") != "motor_steps":
+                    raise ValidationError("The commissioning draft must describe both actuators in motor steps")
+                proposed = []
+                for index, axis in enumerate(axes, 1):
+                    stroke = finite(axis["full_stroke_steps"], "Proposed stroke steps", 1, 2_147_483_000)
+                    reference = finite(axis["proposed_current_reference_steps"], "Proposed reference steps", 0, stroke)
+                    if stroke != int(stroke) or reference != int(reference):
+                        raise ValidationError("The commissioning draft requires whole motor steps")
+                    proposed.append({"axis": index, "full_stroke_steps": int(stroke),
+                                     "proposed_current_reference_steps": int(reference)})
+                self.commissioning_draft = {"axes": proposed, "units": "motor_steps",
+                                            "verified": False, "applied_to_controller": False,
+                                            "millimeters_per_step": None}
+            except (OSError, ValueError, KeyError, TypeError, LoadFrameError) as exc:
+                self.error = f"Commissioning draft needs review: {exc}"
 
     def touch_ui(self) -> None:
         """Renew the single application UI lease after an authenticated request."""
@@ -136,6 +164,146 @@ class Coordinator:
                     {"RUNNING", "ARMED", "STOPPING", "MANUAL"}) or self.phase in {
                     "Starting", "Approaching start position", "Stopping", "Saving Results"} or bool(
                     self.logger and not self.logger.finalized)
+
+    def _check_unloaded_inputs(self, device: Device, allow_travel_inputs: bool = False) -> None:
+        """Require healthy raw acquisition without inventing a force calibration."""
+        status, latest = device.status, self.latest or {}
+        active_inputs = status.get("interlock_active_mask", 0) & (1 if allow_travel_inputs else 31)
+        if status.get("fault_mask") or active_inputs:
+            raise ValidationError("Clear the controller fault and active protection inputs before an unloaded check")
+        if not status.get("wiring_confirmed"):
+            raise ValidationError("Controller protection wiring profile is unavailable")
+        if (not status.get("acq_active") or time.monotonic() - self._last_sample_at > .1
+                or int(latest.get("quality_flags", 0)) & 15 != 3):
+            raise ValidationError("Wait for fresh, unclipped voltage readings from both channels")
+
+    def _set_unloaded_mode(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Use temporary pulse coordinates with firmware-enforced small step bounds."""
+        device = self._require_stationary()
+        enable = request.get("enabled")
+        if not isinstance(enable, bool):
+            raise ValidationError("Choose whether to enable the unloaded actuator check")
+        if not enable:
+            if self.unloaded_check is not None:
+                device.command(Opcode.DISABLE)
+                device.command(Opcode.GET_STATE)
+                if device.status.get("enabled") or device.status.get("reference_mask"):
+                    raise DeviceError("Could not confirm disabled drives and cleared temporary counter anchors")
+                self.unloaded_check = None
+                self.phase = "Connected/Disarmed"
+                self._event("unloaded_check_exited", {"mechanical_setup_required": True})
+            return {"enabled": False}
+        if self.unloaded_check is not None:
+            raise ValidationError("Unloaded actuator check is already enabled")
+        if request.get("unloaded_clear") is not True:
+            raise ValidationError("Confirm both actuators are unloaded and clear before bypassing force calibration")
+        steps = request.get("step_count", 5)
+        if isinstance(steps, bool) or not isinstance(steps, int) or steps not in (5, 20, 160, 320):
+            raise ValidationError("Choose 5/20 STEP pulses, or 20/40 full motor steps at 8× microstepping (160/320 pulses)")
+        microsteps = 8 if steps >= 160 else 1
+        device.command(Opcode.GET_STATE)
+        self._check_unloaded_inputs(device)
+        if device.status.get("state") not in {"DISARMED", "IDLE"}:
+            raise ValidationError("Stop all motion before enabling the unloaded actuator check")
+        origin = [int(device.status[f"position{axis}_steps"]) for axis in (1, 2)]
+        if any(abs(value) > 999_990 for value in origin):
+            raise ValidationError("Controller counter is outside the supported commissioning range; establish machine setup first")
+        self._cancel_start.clear()
+        self.unloaded_check = {"origin_steps": origin, "session_id": device.session_id,
+                               "step_size": steps, "speed_steps_s": 5 * microsteps,
+                               "microsteps_per_full_step": microsteps, "maximum_offset_steps": steps}
+        self._mechanics_need_reapply = True
+        try:
+            device.command(Opcode.DISABLE)
+            for axis, position in enumerate(origin, 1):
+                # One temporary wire coordinate unit equals one motor pulse.
+                # These anchors are not physical position references or mm.
+                device.command(Opcode.SET_AXIS, axis, 1.0, float(position - steps), float(position + steps),
+                               float(5 * microsteps), float(10 * microsteps), int(self.configs[axis - 1].invert_direction))
+                device.command(Opcode.REFERENCE, axis, float(position))
+            device.command(Opcode.GET_STATE)
+            self.phase = "Unloaded actuator check"
+            self._event("unloaded_check_entered", {"origin_steps": origin, "force_calibration_bypassed": True})
+            return {"enabled": True, "origin_steps": origin}
+        except Exception:
+            self.unloaded_check = None
+            device.command(Opcode.DISABLE)
+            raise
+
+    def _enable_unloaded_holding(self) -> dict[str, Any]:
+        """Energize stationary drivers explicitly; this does not request any pulses."""
+        device = self._require_stationary()
+        if self.unloaded_check is None or self._cancel_start.is_set():
+            raise ValidationError("Enable the unloaded check before requesting motor holding")
+        device.command(Opcode.GET_STATE)
+        self._check_unloaded_inputs(device, allow_travel_inputs=bool(self.manual_control.mode))
+        if not device.status.get("enabled"):
+            device.command(Opcode.ENABLE)
+        # DM542T specifies 200 ms enable setup. Keep the stop path independent.
+        deadline = time.monotonic() + .25
+        while time.monotonic() < deadline:
+            if self._cancel_start.is_set() or self.unloaded_check is None:
+                raise ValidationError("Motor holding request cancelled by operator")
+            time.sleep(.01)
+        device.command(Opcode.GET_STATE)
+        self._check_unloaded_inputs(device, allow_travel_inputs=bool(self.manual_control.mode))
+        return {"drivers_requested_enabled": bool(device.status.get("enabled")),
+                "physical_motor_power_verified": False}
+
+    def _unloaded_step(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Complete one slow, bounded move; Stop All has its independent fast path."""
+        mode = self.unloaded_check
+        device = self._require_stationary()
+        if mode is None or mode.get("kind") == "manual" or mode["session_id"] != device.session_id:
+            raise ValidationError("Enable the unloaded actuator check first")
+        axis = axis_index(request.get("axis"))
+        direction = request.get("direction")
+        if isinstance(direction, bool) or direction not in (-1, 1):
+            raise ValidationError("Step direction must be +1 or -1")
+        device.command(Opcode.GET_STATE)
+        self._check_unloaded_inputs(device)
+        before = [int(device.status[f"position{i}_steps"]) for i in (1, 2)]
+        expected = list(before)
+        steps = mode["step_size"]
+        expected[axis - 1] += int(direction) * steps
+        if any(abs(position - origin) > mode["maximum_offset_steps"] for position, origin in zip(expected, mode["origin_steps"])):
+            raise ValidationError("Step-check boundary reached; move back toward the starting counter")
+        if (device.status.get("axis_config_mask") != 3 or device.status.get("reference_mask") != 3
+                or any(device.status.get(f"steps_per_mm{i}") != 1 for i in (1, 2))):
+            raise ValidationError("Temporary step settings changed; exit and enable the check again")
+        try:
+            if self._cancel_start.is_set() or self.unloaded_check is not mode:
+                raise ValidationError("Unloaded check stopped by operator")
+            if not device.status.get("enabled"):
+                self._enable_unloaded_holding()
+            if self._cancel_start.is_set():
+                raise ValidationError("Unloaded check stopped by operator")
+            device.command(Opcode.MOVE, axis, float(direction * steps), float(mode["speed_steps_s"]))
+            deadline = time.monotonic() + steps / mode["speed_steps_s"] + 2
+            while True:
+                device.command(Opcode.GET_STATE)
+                self._check_unloaded_inputs(device)
+                positions = [int(device.status[f"position{i}_steps"]) for i in (1, 2)]
+                if self._cancel_start.is_set() or self.unloaded_check is not mode:
+                    raise ValidationError("Unloaded check stopped by operator")
+                if any(abs(position - origin) > mode["maximum_offset_steps"] for position, origin in zip(positions, mode["origin_steps"])):
+                    raise DeviceError("Motor counter left the bounded step-check window")
+                if device.status.get("state") == "IDLE":
+                    if positions != expected:
+                        raise DeviceError("Step check counter did not match the requested move")
+                    result = {"axis": axis, "delta_steps": int(direction * steps), "before_steps": before,
+                              "after_steps": positions, "physical_movement_verified": False}
+                    self._event("unloaded_step_completed", result)
+                    return result
+                if device.status.get("state") != "MANUAL" or time.monotonic() >= deadline:
+                    raise DeviceError("Step check did not finish within its bounded time")
+                time.sleep(.02)
+        except Exception:
+            if not self._cancel_start.is_set():
+                device.command(Opcode.STOP_ALL)
+                self.phase = "Fault"
+            self.unloaded_check = None
+            raise
 
     def _confirm_setup(self, request: dict[str, Any], device: Device,
                        changing_calibration: bool = False) -> None:
@@ -231,6 +399,10 @@ class Coordinator:
         self._stable_raw[0].append(sample.raw1)
         self._stable_raw[1].append(sample.raw2)
         values = sample_values(sample, self.calibrations, self.configs, self.zeros_steps, self.tares_N, reference, bits)
+        if self._mechanics_need_reapply:
+            for axis in (1, 2):
+                values[f"axis{axis}_position_est_mm"] = None
+                values[f"axis{axis}_target_mm"] = None
         start = self.logger.start_time_us if self.logger and self.logger.start_time_us is not None else None
         self.latest = {"sample_seq": sample.sequence, "device_time_us": sample.device_time_us,
                        "elapsed_s": (sample.device_time_us - start) / 1e6 if start is not None else sample.device_time_us / 1e6,
@@ -313,7 +485,7 @@ class Coordinator:
             now = time.monotonic()
             moving = device.status.get("state") in {"RUNNING", "ARMED", "MANUAL", "STOPPING"}
             fatal = self._fatal_error
-            if moving and self.require_ui_health and now - self._last_ui > UI_HEALTH_TIMEOUT_S:
+            if (moving or self.unloaded_check) and self.require_ui_health and now - self._last_ui > UI_HEALTH_TIMEOUT_S:
                 fatal = "Operator interface stopped responding; motion stopped"
             if moving and now - self._worker_alive_at > 0.5:
                 fatal = "Acquisition processor stopped responding"
@@ -329,6 +501,7 @@ class Coordinator:
                     self.error = fatal
                     self._fatal_error = None
                     device.command(Opcode.STOP_ALL)
+                    self.unloaded_check = None
                     self.phase = "Fault"
                     if device.status.get("acq_active"):
                         device.command(Opcode.ACQ_STOP)
@@ -339,6 +512,7 @@ class Coordinator:
                         device.command(Opcode.ACQ_STOP)
                 if now - last_status > 0.25:
                     device.command(Opcode.GET_STATE)
+                    self.manual_control.observe(device.status)
                     self.zeros_steps = [device.status.get("display_zero1_steps", 0), device.status.get("display_zero2_steps", 0)]
                     last_status = now
                 # Keep operator measurements current between runs. Configuration
@@ -395,17 +569,24 @@ class Coordinator:
         if not device or not device.connected:
             return checks
         status = device.status
+        mechanical_ready = status.get("axis_config_mask") == 3 and not self._mechanics_need_reapply
+        reference_ready = status.get("reference_mask") == 3 and not self._mechanics_need_reapply
         checks.extend([
             {"code": "interlocks", "ready": bool(status.get("wiring_confirmed")) and not status.get("interlock_active_mask", 0),
              "message": "Interlocks ready" if status.get("wiring_confirmed") and not status.get("interlock_active_mask", 0) else "Connect/check the emergency stop and travel-limit inputs"},
             {"code": "fault", "ready": not status.get("fault_mask"), "message": "No latched fault" if not status.get("fault_mask") else "Clear the fault cause and press Reset Fault"},
-            {"code": "axes", "ready": status.get("axis_config_mask") == 3, "message": "Machine settings verified" if status.get("axis_config_mask") == 3 else "Set mechanical calibration and travel limits"},
-            {"code": "reference", "ready": status.get("reference_mask") == 3, "message": "Machine reference set" if status.get("reference_mask") == 3 else "Establish each actuator's physical reference"},
+            {"code": "axes", "ready": mechanical_ready, "message": "Machine settings applied" if mechanical_ready else "Apply verified mechanical settings and travel limits for normal operation"},
+            {"code": "reference", "ready": reference_ready, "message": "Machine reference set" if reference_ready else "Establish each actuator's physical reference for normal operation"},
             {"code": "calibration", "ready": all(cal and cal.ready and cal.calibration_id for cal in self.calibrations),
              "message": "Both load cells calibrated" if all(cal and cal.ready and cal.calibration_id for cal in self.calibrations) else "Calibrate, independently verify, and save both load cells"},
             {"code": "idle", "ready": status.get("state") in {"IDLE", "DISARMED"} and self.phase not in {"Starting", "Approaching start position", "Stopping", "Saving Results"},
              "message": "Ready for a new test" if status.get("state") in {"IDLE", "DISARMED"} else "Stop the current motion before starting another test"},
         ])
+        if self.unloaded_check:
+            checks.append({"code": "unloaded_check", "ready": False,
+                           "message": "Exit unloaded actuator check before normal positioning or tests"})
+        if not device.capabilities.get("emergency_stop_monitored", True):
+            checks[1]["message"] = "Travel inputs not triggered; physical E-stop status is external" if checks[1]["ready"] else "Check the travel-limit inputs"
         checks.append({"code": "capture", "ready": not self.capture.get("active"),
                        "message": "No calibration capture in progress" if not self.capture.get("active") else "Finish or cancel the calibration capture before motion"})
         latest = self.latest or {}
@@ -413,18 +594,90 @@ class Coordinator:
         fresh = time.monotonic() - self._last_sample_at <= .5
         valid = bool(latest) and flags & 3 == 3 and not flags & (12 | 256 | 512 | 1024 | 2048)
         forces = [latest.get("cell1_force_N"), latest.get("cell2_force_N")]
-        within = all(value is not None and lo <= value <= hi for value, lo, hi in
-                     zip(forces, self.recipe.force_min_N, self.recipe.force_max_N))
+        calibrated = all(cal and cal.ready and cal.calibration_id for cal in self.calibrations)
+        forces_valid = calibrated and all(isinstance(value, (int, float)) and math.isfinite(value) for value in forces)
+        within = forces_valid and all(lo <= value <= hi for value, lo, hi in
+                                      zip(forces, self.recipe.force_min_N, self.recipe.force_max_N))
+        if not fresh or not latest:
+            sensor_reason, sensor_message = "freshness", "Wait for fresh voltage readings"
+        elif not valid:
+            sensor_reason, sensor_message = "voltage", "Check sensor voltage and calibrated range"
+        elif not calibrated:
+            sensor_reason, sensor_message = "calibration", "Calibrate, independently verify, and save both load cells before force readings are available"
+        elif not forces_valid:
+            sensor_reason, sensor_message = "force_unavailable", "Wait for valid calibrated force readings from both load cells"
+        elif not within:
+            sensor_reason, sensor_message = "force_limit", "Applied load is outside the configured untared force limits"
+        else:
+            sensor_reason, sensor_message = "ready", "Fresh calibrated loads are within the stop limits"
         checks.append({"code": "sensors", "ready": valid and fresh and within,
-                       "message": "Fresh calibrated loads are within the stop limits" if valid and fresh and within
-                       else "Wait for fresh voltage readings" if not fresh or not latest
-                       else "Check sensor voltage and calibrated range" if not valid
-                       else "Applied load is outside the configured untared force limits"})
+                       "reason": sensor_reason, "message": sensor_message})
         try:
             self.recipe.validate_motion(self.configs)
             checks.append({"code": "recipe", "ready": True, "message": "Motion envelope, speed, and acceleration are within limits"})
         except ValidationError as exc:
             checks.append({"code": "recipe", "ready": False, "message": str(exc)})
+        return checks
+
+    def manual_readiness(self, axis: int | None = None) -> list[dict[str, Any]]:
+        """Explain positioning prerequisites without depending on the automatic recipe."""
+        device = self.device
+        checks = [{"code": "connection", "ready": bool(device and device.connected),
+                   "message": "Controller connected" if device and device.connected else "Connect the Arduino Mega or select Simulation"}]
+        if not device or not device.connected:
+            return checks
+        status = device.status
+        mask = (1 << (axis - 1)) if axis is not None else 3
+        label = f"actuator {axis}" if axis is not None else "both actuators"
+        faults = self._fault_details(int(status.get("fault_mask", 0)))
+        compatible = all(cal and cal.ready and cal.calibration_id and cal.channel == channel
+                         and cal.simulated == device.simulated
+                         and cal.adc_bits == device.capabilities.get("adc_bits", 10)
+                         and abs(cal.reference_V - device.capabilities.get("adc_reference_V", 5)) <= 1e-5
+                         for channel, cal in enumerate(self.calibrations, 1))
+        force_limits = all(math.isfinite(lo) and math.isfinite(hi) and lo < hi
+                           for lo, hi in zip(self.recipe.force_min_N, self.recipe.force_max_N))
+        checks.extend([
+            {"code": "interlocks", "ready": bool(status.get("wiring_confirmed")) and not (status.get("interlock_active_mask", 0) & 1),
+             "message": "Emergency-stop circuit closed" if status.get("wiring_confirmed") and not (status.get("interlock_active_mask", 0) & 1)
+             else "Emergency-stop circuit open: check D22 and the physical stop circuit"},
+            {"code": "fault", "ready": not status.get("fault_mask"),
+             "message": "No latched fault" if not status.get("fault_mask")
+             else ("; ".join(item["name"] + (" (D22)" if item["bit"] == 1 else "") for item in faults) or "Controller fault")
+             + "; clear the cause and reset the fault"},
+            {"code": "axes", "ready": status.get("axis_config_mask", 0) & mask == mask and not self._mechanics_need_reapply,
+             "message": f"Mechanical settings applied for {label}" if status.get("axis_config_mask", 0) & mask == mask and not self._mechanics_need_reapply
+             else f"Apply verified steps/mm and travel limits for {label} in Machine Setup"},
+            {"code": "reference", "ready": status.get("reference_mask", 0) & mask == mask and not self._mechanics_need_reapply,
+             "message": f"Physical reference established for {label}" if status.get("reference_mask", 0) & mask == mask and not self._mechanics_need_reapply
+             else f"Establish the known physical reference for {label} in Machine Setup"},
+            {"code": "calibration", "ready": bool(compatible),
+             "message": "Both saved load-cell calibrations match this device" if compatible
+             else "Calibrate, independently verify, and save both real load-cell measurement chains" if not device.simulated
+             else "Save compatible verified calibrations for both simulated load cells"},
+            {"code": "force_limits", "ready": force_limits,
+             "message": "Force stop limits configured" if force_limits else "Set valid minimum and maximum force limits for both load cells"},
+            {"code": "capture", "ready": not self.capture.get("active"),
+             "message": "No calibration capture in progress" if not self.capture.get("active") else "Finish or cancel the calibration capture before positioning"},
+            {"code": "idle", "ready": status.get("state") in {"IDLE", "DISARMED", "MANUAL"} and not self._active_token
+             and self.phase not in {"Starting", "Approaching start position", "Stopping", "Saving Results"},
+             "message": "Positioning available" if status.get("state") in {"IDLE", "DISARMED", "MANUAL"}
+             else "Controller fault blocks positioning" if status.get("state") == "FAULT" else "Stop the automatic test before positioning"},
+        ])
+        if self.unloaded_check:
+            checks.append({"code": "unloaded_check", "ready": False,
+                           "message": "Use the bounded step-check buttons while the calibration bypass is active"})
+        sensors = next(item for item in self.readiness() if item["code"] == "sensors")
+        checks.append(dict(sensors))
+        by_code = {item["code"]: item for item in checks}
+        if not device.capabilities.get("emergency_stop_monitored", True):
+            by_code["interlocks"]["message"] = "Physical E-stop cuts actuator power directly; Arduino does not monitor it"
+        if status.get("fault_mask", 0) & 1 and not by_code["interlocks"]["ready"]:
+            by_code["interlocks"]["detail_of"] = "fault"
+        if status.get("state") == "FAULT" and not by_code["fault"]["ready"]:
+            by_code["idle"]["detail_of"] = "fault"
+        if sensors.get("reason") == "calibration" and not by_code["calibration"]["ready"]:
+            by_code["sensors"]["detail_of"] = "calibration"
         return checks
 
     def state(self, include_plot: bool = True) -> dict[str, Any]:
@@ -449,11 +702,17 @@ class Coordinator:
             times = [point["device_time_us"] for point in self.plot]
             measured_rate = (len(times) - 1) * 1e6 / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else None
             return {"connection": {"connected": bool(device and device.connected),
+                                   "connecting": self._connecting,
                                    "simulated": bool(device and device.simulated), "port": getattr(device, "port", "Simulation" if device else ""),
                                    "capabilities": dict(device.capabilities) if device else {}},
                     "machine": machine, "phase": self.phase, "error": self.error,
                     "fault_details": self._fault_details(int(machine.get("fault_mask", 0))),
                     "recipe": self.recipe.to_dict(), "axes_config": [asdict(config) for config in self.configs],
+                    "commissioning_draft": copy.deepcopy(self.commissioning_draft),
+                    "unloaded_check": {"enabled": self.unloaded_check is not None,
+                                       **(copy.deepcopy(self.unloaded_check) if self.unloaded_check else {})},
+                    "mechanical_setup_required": self._mechanics_need_reapply,
+                    "manual_steps": self.manual_control.snapshot(),
                     "zeros_steps": list(self.zeros_steps), "tares_N": list(self.tares_N),
                     "calibrations": [self._calibration_ui(1), self._calibration_ui(2)],
                     "calibration_drafts": [self._calibration_ui(1, True), self._calibration_ui(2, True)],
@@ -462,7 +721,9 @@ class Coordinator:
                     "plot": list(self.plot)[-600:] if include_plot else [], "events": list(self.events)[-20:],
                     "run": run, "measured_rate_hz": measured_rate,
                     "capabilities": dict(device.capabilities) if device else {},
-                    "readiness": self.readiness(), "ports": serial_ports(), "output_dir": str(self.output_dir),
+                    "readiness": self.readiness(), "manual_readiness": self.manual_readiness(),
+                    "manual_readiness_by_axis": {str(axis): self.manual_readiness(axis) for axis in (1, 2)},
+                    "ports": serial_ports(), "output_dir": str(self.output_dir),
                     "jobs": {key: {field: item for field, item in job.items()
                                    if not (field == "result" and job.get("kind") == "read_run_data")}
                              for key, job in list(self.jobs.items())}, "ui_health_timeout_s": UI_HEALTH_TIMEOUT_S}
@@ -690,12 +951,82 @@ class Coordinator:
         except (OSError, ValueError, TypeError, KeyError, LoadFrameError) as exc:
             raise ValidationError(f"Saved test presets need review: {exc}") from exc
 
+    def _connect(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Own one connection attempt; failed setup never leaves a claimed connection."""
+        mode = request.get("mode", "simulation")
+        if mode not in {"simulation", "serial"}:
+            raise ValidationError("Choose Simulation or Arduino USB serial")
+        if mode == "serial" and not str(request.get("port", "")).strip():
+            raise ValidationError("Select the Arduino Mega USB serial port before connecting")
+        with self._lock:
+            if self._connecting:
+                raise ValidationError("A controller connection is already in progress; wait for it to finish")
+            if self.device and self.device.connected:
+                raise ValidationError("A controller is already connected; Disconnect before choosing another device")
+            self._connecting = True
+        candidate = None
+        try:
+            with self._operations:
+                if self._motion_busy():
+                    raise ValidationError("Stop the current motion and finish saving before changing the connection")
+                self.disconnect()
+                self.error = self._fatal_error = None
+                self._generation += 1
+                generation = self._generation
+                self.latest = None
+                self.plot.clear()
+                self._last_sample_at = 0.0
+                self._last_any_sequence = None
+                self._last_acq_event = None
+                self.calibrations = [None, None]
+                self.calibration_drafts = [None, None]
+                self._stable_raw = [deque(maxlen=100), deque(maxlen=100)]
+                callback = lambda kind, value: self._callback(kind, value, generation)
+                candidate = SimulatedDevice(callback) if mode == "simulation" else SerialDevice(str(request["port"]), callback)
+                self.device = candidate
+                self.calibrations = [demo_calibration(1), demo_calibration(2)] if candidate.simulated else [None, None]
+                active = self.state_dir / "active_calibrations.json"
+                if active.exists():
+                    try:
+                        registry = json.loads(active.read_text())
+                        paths = registry.get(mode, registry.get("paths", []) if mode == "serial" else [])
+                        for index, path in enumerate(paths):
+                            if index >= 2 or not path:
+                                continue
+                            calibration = Calibration.from_dict(json.loads(Path(path).read_text()))
+                            if calibration.simulated == candidate.simulated:
+                                self.calibrations[index] = calibration
+                    except (OSError, ValueError, TypeError, KeyError, LoadFrameError) as exc:
+                        self.error = f"Saved calibration needs review: {exc}"
+                self.zeros_steps = [0, 0]
+                self.tares_N = [0.0, 0.0]
+                self._cancel_start.clear()
+                candidate.command(Opcode.ACQ_START)
+                self.phase = "Fault" if candidate.status.get("fault_mask") else "Connected/Disarmed"
+                return {"simulated": candidate.simulated, "capabilities": candidate.capabilities}
+        except Exception as exc:
+            if candidate:
+                candidate.close()
+            if self.device is candidate:
+                self.device = None
+            self._generation += 1
+            self.phase = "Disconnected"
+            self.error = f"Connection failed: {exc}"
+            raise
+        finally:
+            with self._lock:
+                self._connecting = False
+
     def command(self, request: dict[str, Any]) -> Any:
         """Dispatch one authenticated GUI action, validating all operator values."""
         self.touch_ui()
         action = request.get("action")
         if action == "connect" and self._motion_busy():
             raise ValidationError("Stop the current motion and finish saving before changing the connection")
+        if action == "connect":
+            return self._connect(request)
+        if action == "manual_stop" or (action == "stop" and self.manual_control.mode):
+            return self.manual_control.stop(request)
         # Stop has its own short path and is never queued behind calibration/export work.
         if action in {"stop_all", "stop"}:
             device = self._require_device()
@@ -704,6 +1035,7 @@ class Coordinator:
             self.phase = "Stopping"
             device.command(Opcode.STOP_ALL if action == "stop_all" else Opcode.RUN_STOP)
             if action == "stop_all":
+                self.unloaded_check = None
                 if self.capture.get("active"):
                     self.capture.update(active=False, status="cancelled", error="Capture cancelled by Electronic Stop All")
                 self.error = "Electronic Stop All activated; reset before restarting"
@@ -740,42 +1072,23 @@ class Coordinator:
             self.phase = "Stopping"
             self._require_device().command(Opcode.RUN_STOP)
         with self._operations:
-            if action == "connect":
-                mode = request.get("mode", "simulation")
-                if mode not in {"simulation", "serial"}:
-                    raise ValidationError("Choose Simulation or Arduino USB serial")
-                if self._motion_busy():
-                    raise ValidationError("Stop the current motion and finish saving before changing the connection")
-                self.disconnect()
-                self.error = None
-                self._generation += 1
-                generation = self._generation
-                callback = lambda kind, value: self._callback(kind, value, generation)
-                self.device = SimulatedDevice(callback) if mode == "simulation" else SerialDevice(str(request.get("port", "")), callback)
-                self.calibrations = [demo_calibration(1), demo_calibration(2)] if self.device.simulated else [None, None]
-                self.calibration_drafts = [None, None]
-                self._stable_raw = [deque(maxlen=100), deque(maxlen=100)]
-                active = self.state_dir / "active_calibrations.json"
-                if active.exists():
-                    try:
-                        registry = json.loads(active.read_text())
-                        # Older registries contained only hardware paths. Simulation is isolated.
-                        paths = registry.get(mode, registry.get("paths", []) if mode == "serial" else [])
-                        for index, path in enumerate(paths):
-                            if index >= 2 or not path:
-                                continue
-                            calibration = Calibration.from_dict(json.loads(Path(path).read_text()))
-                            if calibration.simulated == self.device.simulated:
-                                self.calibrations[index] = calibration
-                    except (OSError, ValueError, TypeError, KeyError, LoadFrameError) as exc:
-                        self.error = f"Saved calibration needs review: {exc}"
-                self.phase = "Connected/Disarmed"
-                self.zeros_steps = [0, 0]
-                self.tares_N = [0.0, 0.0]
-                self.plot.clear()
-                self.latest = None
-                self.device.command(Opcode.ACQ_START)
-                return {"simulated": self.device.simulated, "capabilities": self.device.capabilities}
+            if action == "manual_enable":
+                return self.manual_control.enable(request)
+            if action == "manual_disable":
+                return self.manual_control.disable()
+            if action == "manual_step":
+                return self.manual_control.step(request)
+            if action == "manual_jog":
+                return self.manual_control.jog(request)
+            if action == "unloaded_mode":
+                return self._set_unloaded_mode(request)
+            if action == "unloaded_step":
+                return self._unloaded_step(request)
+            if action == "unloaded_holding":
+                return self._enable_unloaded_holding()
+            if self.unloaded_check and (action in {"start", "configure", "machine_config", "reference", "enable", "move", "jog", "zero", "tare", "set_adc_reference"}
+                                        or str(action).startswith("calibration_")):
+                raise ValidationError("Exit unloaded actuator check before normal motion, setup, or calibration")
             if action == "disconnect":
                 if self._motion_busy() and request.get("stop_and_save") is not True:
                     raise ValidationError("Confirm Stop and Save before disconnecting an active operation")
@@ -801,10 +1114,13 @@ class Coordinator:
                     device.command(Opcode.SET_AXIS, index, config.steps_per_mm, config.minimum_mm, config.maximum_mm,
                                    config.max_speed_mm_s, config.acceleration_mm_s2, int(config.invert_direction))
                 self.configs = configs
+                self._mechanics_need_reapply = False
                 atomic_json(self.state_dir / "machine.json", {"axes": [asdict(item) for item in configs]})
                 return [asdict(item) for item in configs]
             if action == "reference":
                 device = self._require_stationary()
+                if self._mechanics_need_reapply:
+                    raise ValidationError("Apply verified mechanical settings before establishing physical references")
                 axis = axis_index(request.get("axis"))
                 position = finite(request.get("position_mm", 0), "Known machine coordinate")
                 config = self.configs[axis - 1]
@@ -856,6 +1172,9 @@ class Coordinator:
                 return recipe.to_dict()
             if action in {"enable", "disable", "reset_fault"}:
                 device = self._require_device()
+                self.unloaded_check = None
+                if action == "reset_fault" and device.status.get("interlock_active_mask", 0) & 1:
+                    raise ValidationError("D22 emergency-stop input is still open. Install/check the normally closed stop circuit before resetting; Reset cannot clear an open input.")
                 result = device.command({"enable": Opcode.ENABLE, "disable": Opcode.DISABLE, "reset_fault": Opcode.RESET_FAULT}[action])
                 if action == "reset_fault":
                     self.error = None
@@ -894,9 +1213,26 @@ class Coordinator:
                         device.command(Opcode.SET_FORCE_LIMIT, channel, self.recipe.force_min_N[channel - 1], self.recipe.force_max_N[channel - 1])
                     self._event("force_tare", {"offsets_N": offsets})
                     return {"tares_N": list(self.tares_N)}
-                if device.status.get("state") not in {"IDLE", "DISARMED", "MANUAL"}:
-                    raise ValidationError("Stop the automatic test before jogging")
+                checks = self.manual_readiness(axis)
+                blocked = {item["code"]: item for item in checks if not item["ready"]}
+                if blocked:
+                    reasons = [item["message"] for item in blocked.values() if item.get("detail_of") not in blocked]
+                    raise ValidationError("Manual motion is blocked: " + "; ".join(reasons))
                 speed = finite(request.get("speed_mm_s", 0.5), "Jog/move speed", 0.001, self.configs[axis - 1].max_speed_mm_s)
+                if action == "move":
+                    delta = finite(request.get("delta_mm", 0), "Move distance")
+                    if delta == 0:
+                        raise ValidationError("Move distance must be nonzero")
+                    direction = 1 if delta > 0 else -1
+                else:
+                    direction = finite(request.get("direction", 1), "Jog direction")
+                    if direction not in (-1, 1):
+                        raise ValidationError("Jog direction must be +1 or -1")
+                    lease = finite(request.get("lease_ms", 200), "Jog lease", 50, 250)
+                shift = 1 if axis == 1 else 3
+                limit_bit = 1 << (shift + (1 if direction > 0 else 0))
+                if device.status.get("interlock_active_mask", 0) & limit_bit:
+                    raise ValidationError(f"Actuator {axis} {'maximum' if direction > 0 else 'minimum'} travel limit is open; motion toward it is blocked")
                 if device.status.get("state") != "MANUAL":
                     for channel in (1, 2):
                         self._upload_calibration(channel)
@@ -907,12 +1243,7 @@ class Coordinator:
                 if not device.status.get("enabled"):
                     device.command(Opcode.ENABLE)
                 if action == "move":
-                    delta = finite(request.get("delta_mm", 0), "Move distance")
                     return device.command(Opcode.MOVE, axis, delta, speed)
-                direction = finite(request.get("direction", 1), "Jog direction")
-                if direction not in (-1, 1):
-                    raise ValidationError("Jog direction must be +1 or -1")
-                lease = finite(request.get("lease_ms", 200), "Jog lease", 50, 250)
                 return device.command(Opcode.JOG, axis, int(direction), speed, int(lease))
             if action == "start":
                 return self._start_run(request)
@@ -1187,6 +1518,8 @@ class Coordinator:
             # Firmware's local heartbeat-loss response inhibits motion independently.
             device.close()
         self.device = None
+        self.unloaded_check = None
+        self._mechanics_need_reapply = False
         self.capture["active"] = False
         self.phase = "Disconnected"
 

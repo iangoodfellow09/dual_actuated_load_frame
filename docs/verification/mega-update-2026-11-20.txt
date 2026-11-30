@@ -1,0 +1,47 @@
+Firmware 0.4.1 update and commissioning checks — 2026-11-20
+
+User clarified NO travel-limit contacts close at the limits; switches are not installed.
+Emergency-stop contact remains NC. Drivers were disabled before and after upload.
+ATmega2560 flash read-back verified 30,624 bytes.
+Actual new capabilities: feature_flags=255, limit_contact_type=normally_open.
+Actual active_interlock_mask=1, fault_mask=1: only the open D22 stop input is active.
+Both channels stream at approximately 100 Hz. Position/reference and calibration remain unconfigured.
+Provisional model: full stroke 1000 motor steps per actuator, current midpoint 500 steps.
+Draft only, no physical mm scale supplied, no reference/configuration applied.
+No ENABLE, MOVE, JOG, ARM, RUN_START, or RESET_FAULT commands were sent.
+
+Validation: 120 full host/integration/UI tests passed, firmware native ASan/UBSan suite passed,
+Mega compile passed. Eight commissioning/interaction UI checks passed after the final display update.
+
+Uploader output:
+
+"/home/ian-goodfellow/.arduino15/packages/arduino/tools/avrdude/8.0.0-arduino1/bin/avrdude" "-C/home/ian-goodfellow/.arduino15/packages/arduino/tools/avrdude/8.0.0-arduino1/etc/avrdude.conf" -v  -patmega2560 -cwiring "-P/dev/ttyACM0" -b115200 -D "-Uflash:w:/tmp/loadframe-no-limit-update-hhkzwrke/load_frame_controller.ino.hex:i"
+New upload port: /dev/ttyACM0 (serial)
+Avrdude version 8.0-arduino.1
+Copyright see https://github.com/avrdudes/avrdude/blob/main/AUTHORS
+
+System wide configuration file is /home/ian-goodfellow/.arduino15/packages/arduino/tools/avrdude/8.0.0-arduino1/etc/avrdude.conf
+User configuration file /home/ian-goodfellow/.avrduderc does not exist
+
+Using port            : /dev/ttyACM0
+Using programmer      : wiring
+Setting baud rate     : 115200
+AVR part              : ATmega2560
+Programming modes     : SPM, ISP, HVPP, JTAG
+Programmer type       : Wiring
+Description           : Wiring bootloader using STK500 v2 protocol
+Programmer model      : AVRISP
+HW version            : 15
+FW Version Controller : 2.10
+SCK period            : 0.1 us
+
+AVR device initialized and ready to accept instructions
+Device signature = 1E 98 01 (ATmega2560)
+Reading 30624 bytes for flash from input file load_frame_controller.ino.hex
+in 1 section [0, 0x779f]: 120 pages and 96 pad bytes
+Writing 30624 bytes to flash
+Writing | ################################################## | 100% 4.95s
+Reading | ################################################## | 100% 3.93s
+30624 bytes of flash verified
+
+Avrdude done.  Thank you.

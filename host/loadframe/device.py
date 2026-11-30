@@ -19,13 +19,37 @@ from .protocol import (ACK, CAPS, COMMAND_STRUCTS, DATA, EVENT, STATUS, STATUS_F
 Callback = Callable[[str, Any], None]
 
 
-def serial_ports() -> list[dict[str, str]]:
+def serial_ports() -> list[dict[str, Any]]:
     """Enumerate serial device descriptions without opening or resetting hardware."""
     try:
         from serial.tools import list_ports
-        return [{"port": item.device, "description": item.description, "serial_number": item.serial_number or ""}
-                for item in list_ports.comports()]
-    except ImportError:
+        ports = []
+        for item in list_ports.comports():
+            manufacturer = getattr(item, "manufacturer", None) or ""
+            product = getattr(item, "product", None) or ""
+            vid, pid = getattr(item, "vid", None), getattr(item, "pid", None)
+            description = getattr(item, "description", None) or ""
+            identity = " ".join((manufacturer, product, description)).lower()
+            arduino = vid in {0x2341, 0x2A03} or "arduino" in identity
+            mega = arduino and (pid == 0x0042 or "mega" in identity)
+            usb = vid is not None or str(item.device).startswith(("/dev/ttyACM", "/dev/ttyUSB"))
+            if mega:
+                description = "Arduino Mega 2560"
+            elif arduino:
+                description = product or "Arduino USB controller"
+            elif description.lower() in {"", "n/a", "unknown"}:
+                description = "USB serial device" if usb else "Legacy serial port"
+            ports.append({"port": item.device, "description": description,
+                          "label": f"{description} · {item.device}",
+                          "serial_number": getattr(item, "serial_number", None) or "",
+                          "manufacturer": manufacturer, "product": product, "vid": vid, "pid": pid,
+                          "usb": usb, "known_arduino": arduino, "preferred": False})
+        known = [item for item in ports if item["known_arduino"]]
+        if len(known) == 1:
+            known[0]["preferred"] = True
+        return sorted(ports, key=lambda item: (not item["preferred"], not item["known_arduino"],
+                                              not item["usb"], item["port"]))
+    except (ImportError, OSError):
         return []
 
 
@@ -246,7 +270,9 @@ class SimulatedDevice(Device):
                              "adc_bits": 10, "channels": 2, "wiring_confirmed": True,
                              "minimum_rate_hz": 100, "maximum_rate_hz": 100, "rate_hz": 100,
                              "adc_reference_V": 5.0, "max_step_sps": 5000, "maximum_duration_ms": 86_400_000,
-                             "supported_rates_hz": [100], "feature_flags": 0xFFFFFFFF,
+                             "supported_rates_hz": [100], "feature_flags": 0xFF,
+                             "limit_contact_type": "normally_open", "emergency_stop_contact_type": "normally_closed",
+                             "emergency_stop_monitored": True,
                              "axis_config_mask": 3, "calibration_mask": 3}
         self.connected = True
         self._update_status()
@@ -310,8 +336,11 @@ class SimulatedDevice(Device):
                 if self._enabled:
                     raise DeviceError("Disable the drivers before changing mechanical configuration")
                 self._reference_mask &= ~(1 << (axis - 1))
+                # Match the Core wire range. Raw-pulse coordinates can request
+                # 5,000 coordinate units/s; normal GUI mechanics retain their bounds.
                 self.configs[axis - 1] = AxisConfig.from_dict(dict(steps_per_mm=steps, minimum_mm=lo,
-                    maximum_mm=hi, max_speed_mm_s=speed, acceleration_mm_s2=accel, invert_direction=bool(invert)))
+                    maximum_mm=hi, max_speed_mm_s=speed, acceleration_mm_s2=accel,
+                    invert_direction=bool(invert)), maximum_speed=1_000_000)
             elif opcode == Opcode.REFERENCE:
                 self._require_idle()
                 axis, position = values

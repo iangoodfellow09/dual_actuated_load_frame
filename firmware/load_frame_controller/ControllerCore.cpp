@@ -40,7 +40,7 @@ ControllerCore::ControllerCore() {
     referenceMask_ = 0;
     pendingPulseFaults_ = 0;
     pulseEnabled_ = false;
-    plannerTicksRemaining_ = 1000;
+    plannerTicksRemaining_ = PLANNER_LEASE_TICKS;
     state_ = DISARMED;
     faults_ = 0;
     enabled_ = acquisitionRequested_ = acquisitionActive_ = false;
@@ -100,7 +100,7 @@ void ControllerCore::setTarget(uint8_t index, int32_t target) {
 void ControllerCore::setVelocity(uint8_t index, float stepsPerSecond) {
     float bounded = limitFloat(stepsPerSecond, -static_cast<float>(MAX_STEP_SPS), static_cast<float>(MAX_STEP_SPS));
     int32_t rate = static_cast<int32_t>(bounded * Q16);
-    LF_ATOMIC { pulse_[index].rateQ16 = rate; plannerTicksRemaining_ = 1000; }
+    LF_ATOMIC { pulse_[index].rateQ16 = rate; plannerTicksRemaining_ = PLANNER_LEASE_TICKS; }
 }
 
 void ControllerCore::haltAxis(uint8_t index) {
@@ -763,7 +763,11 @@ void ControllerCore::writeCapabilities(Writer &writer) const {
     writer.f32(adcReferenceV_);
     writer.u32(MAX_STEP_SPS);
     writer.u32(MAX_DURATION_MS);
-    writer.u32(0x7f);  // Raw DAQ, manual, sine, interlocks, 64-bit time, calibration, reference.
+    // Bits 0..6: DAQ, manual, sine, interlocks, clock, calibration, reference.
+    // Bit 7: travel contacts are NO; a monitored stop auxiliary is always NC.
+    // Bit 8: physical E-stop is external; no auxiliary input is monitored.
+    writer.u32(0x7f | (LIMIT_SWITCHES_NORMALLY_CLOSED ? 0x00 : 0x80)
+                   | (MONITOR_ESTOP_AUXILIARY ? 0x00 : 0x100));
     writer.u8((axes_[0].configured ? 1 : 0) | (axes_[1].configured ? 2 : 0));
     writer.u8((calibration_[0].configured ? 1 : 0) | (calibration_[1].configured ? 2 : 0));
 }

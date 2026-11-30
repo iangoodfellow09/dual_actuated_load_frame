@@ -1,0 +1,131 @@
+{
+  "connection": {
+    "connected": true,
+    "connecting": false,
+    "simulated": false,
+    "port": "/dev/ttyACM0",
+    "capabilities": {
+      "board_code": 1,
+      "adc_bits": 10,
+      "channels": 2,
+      "wiring_confirmed": 1,
+      "minimum_rate_hz": 100,
+      "maximum_rate_hz": 100,
+      "rate_hz": 100,
+      "adc_reference_V": 5.0,
+      "max_step_sps": 5000,
+      "maximum_duration_ms": 86400000,
+      "feature_flags": 255,
+      "axis_config_mask": 0,
+      "calibration_mask": 0,
+      "board": "Arduino Mega 2560",
+      "limit_contact_type": "normally_open",
+      "emergency_stop_contact_type": "normally_closed",
+      "supported_rates_hz": [
+        100
+      ]
+    }
+  },
+  "machine": {
+    "device_time_us": 1375050,
+    "state_code": 5,
+    "fault_mask": 1,
+    "enabled": 0,
+    "acq_active": 1,
+    "axis_config_mask": 0,
+    "reference_mask": 0,
+    "calibration_mask": 0,
+    "force_limit_mask": 0,
+    "wiring_confirmed": 1,
+    "interlock_active_mask": 1,
+    "run_token": 0,
+    "sample_seq": 73,
+    "rate_hz": 100,
+    "adc_reference_V": 5.0,
+    "position1_steps": 0,
+    "position2_steps": 0,
+    "target1_steps": 0,
+    "target2_steps": 0,
+    "display_zero1_steps": 0,
+    "display_zero2_steps": 0,
+    "steps_per_mm1": 0.0,
+    "steps_per_mm2": 0.0,
+    "calibration_id1": 0,
+    "calibration_id2": 0,
+    "scheduled_scans": 73,
+    "acquired_scans": 73,
+    "overrun_count": 0,
+    "rx_error_count": 0,
+    "tx_drop_count": 0,
+    "final_sample_seq": 0,
+    "final_acq_time_us": 0,
+    "raw1": 250,
+    "raw2": 250,
+    "state": "FAULT",
+    "simulated": false
+  },
+  "latest": {
+    "sample_seq": 100,
+    "device_time_us": 1641350,
+    "elapsed_s": 1.64135,
+    "run_token": 0,
+    "host_rx_utc": "2026-11-20T16:11:22.604Z",
+    "simulated": false,
+    "cell1_adc_raw": 224,
+    "cell2_adc_raw": 221,
+    "cell1_voltage_V": 1.0948191593352883,
+    "cell2_voltage_V": 1.0801564027370478,
+    "cell1_force_N": null,
+    "cell2_force_N": null,
+    "cell1_net_force_N": null,
+    "cell2_net_force_N": null,
+    "axis1_position_est_steps": 0,
+    "axis2_position_est_steps": 0,
+    "axis1_position_est_mm": null,
+    "axis2_position_est_mm": null,
+    "axis1_target_steps": 0,
+    "axis2_target_steps": 0,
+    "axis1_target_mm": null,
+    "axis2_target_mm": null,
+    "machine_state": 5,
+    "quality_flags": 3
+  },
+  "faults": [
+    {
+      "bit": 1,
+      "name": "Emergency-stop circuit open",
+      "recovery": "Check the physical stop and wiring; reset and establish both references again."
+    }
+  ],
+  "measured_rate_hz": 100.11123470522803,
+  "commissioning_draft": {
+    "axes": [
+      {
+        "axis": 1,
+        "full_stroke_steps": 1000,
+        "proposed_current_reference_steps": 500
+      },
+      {
+        "axis": 2,
+        "full_stroke_steps": 1000,
+        "proposed_current_reference_steps": 500
+      }
+    ],
+    "units": "motor_steps",
+    "verified": false,
+    "applied_to_controller": false,
+    "millimeters_per_step": null
+  },
+  "motion_commands_sent": false,
+  "artifact": {
+    "firmware_version": "0.4.1",
+    "port": "/dev/ttyACM0",
+    "archive_sha256": "d0d51a95484c5599d2e4e6c7c4eca537fcdc27883c65b1c81e0243daf63f4e61",
+    "hex_sha256": "221311f0b92b63adf3bddf9efb6586d062bd237cc5559a150954be65a8627ce0",
+    "stage": "/tmp/loadframe-no-limit-update-hhkzwrke",
+    "exit_code": 0
+  },
+  "controller_usb_serial": "44238313938351C041A0",
+  "physical_switches_installed": false,
+  "physical_voltage_accuracy_qualified": false
+}

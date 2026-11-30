@@ -14,6 +14,7 @@
 #define private public
 #include "ControllerCore.h"
 #undef private
+#include "Safety.h"
 
 using namespace loadframe;
 
@@ -204,15 +205,17 @@ void pulse_spacing_and_rounding_tests() {
     Fixture f; f.ready();
     f.core.setTarget(0, 1000); f.core.setVelocity(0, 5000);
     int last = -1, pulses = 0;
-    for (int tick = 0; tick < 900; ++tick) {
+    const int ticks = PULSE_TIMER_HZ * 45 / 1000; // Stay inside the 50 ms planner lease.
+    for (int tick = 0; tick < ticks; ++tick) {
         PulseOutput output = f.core.pulseTick(0);
         assert(!(output.steps & 2));
         if (output.steps & 1) {
-            if (last >= 0) assert(tick - last >= 4); // <= 5 kSPS at 20 kHz service
+            if (last >= 0) assert(tick - last >= static_cast<int>(PULSE_TIMER_HZ / MAX_STEP_SPS));
             last = tick; ++pulses;
         }
     }
-    assert(pulses >= 220 && pulses <= 225 && f.motion().position[0] == pulses);
+    int expected = ticks * MAX_STEP_SPS / PULSE_TIMER_HZ;
+    assert(pulses >= expected - 5 && pulses <= expected && f.motion().position[0] == pulses);
     f.core.setTarget(0, -1000); f.core.setVelocity(0, -5000);
     auto direction_change = f.core.pulseTick(0);
     assert(!(direction_change.steps & 1) && !(direction_change.direction & 1));
@@ -263,7 +266,23 @@ void long_run_and_schema_tests() {
     assert(final);
 }
 
+void physical_contact_polarity_tests() {
+    // Released stop: LOW. Untriggered NO travel switches: HIGH.
+    assert(INTERLOCK_NC_MASK == 0x01);
+    assert(interlocksFromPinLevels(0x1e, INTERLOCK_NC_MASK) == 0);
+    // Missing/open stop remains a real fault even with inactive NO limits.
+    assert(interlocksFromPinLevels(0x1f, INTERLOCK_NC_MASK) == 1);
+    for (uint8_t bit = 1; bit <= 4; ++bit) {
+        uint8_t closedLimit = 0x1e & ~(1U << bit);
+        assert(interlocksFromPinLevels(closedLimit, INTERLOCK_NC_MASK) == (1U << bit));
+    }
+    // The same normalizer also supports the earlier all-NC wiring profile.
+    assert(interlocksFromPinLevels(0, 0x1f) == 0);
+    assert(interlocksFromPinLevels(0x1f, 0x1f) == 0x1f);
+}
+
 int main() {
+    physical_contact_polarity_tests();
     codec_tests(); state_and_input_tests(); jog_zero_and_protection_tests();
     watchdog_and_force_tests(); pulse_spacing_and_rounding_tests(); long_run_and_schema_tests();
     std::cout << "Firmware codec, state, jog/zero, interlock, watchdog, force, and 24-hour phase/schema tests passed\n";

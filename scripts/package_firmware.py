@@ -177,6 +177,7 @@ def build_package(output_dir: Path, cli: str = "arduino-cli", root: Path = ROOT)
             "source_tree_sha256": source_digest(snapshot),
             "analog_inputs": {"load_cell_1_conditioned_voltage": "A0", "load_cell_2_conditioned_voltage": "A1", "signal_return": "GND", "signal_range_V": [0, 5]},
             "interlock_pins": {"emergency_stop_auxiliary": 22, "axis_1_minimum": 23, "axis_1_maximum": 24, "axis_2_minimum": 25, "axis_2_maximum": 26},
+            "interlock_contact_types": {"emergency_stop": "normally_closed" if re.search(r'MONITOR_ESTOP_AUXILIARY\s*=\s*true', configuration) else "external_power_cutoff_unmonitored", "travel_limits": "normally_closed" if re.search(r'LIMIT_SWITCHES_NORMALLY_CLOSED\s*=\s*true', configuration) else "normally_open"},
             "files": files,
         }
         manifest_data = json.dumps(manifest, indent=2, sort_keys=True).encode() + b"\n"

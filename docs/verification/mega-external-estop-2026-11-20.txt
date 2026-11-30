@@ -1,0 +1,55 @@
+External power-stop machine profile — 2026-11-20
+
+User instruction: leave the Arduino E-stop input out; the physical E-stop is wired directly to actuator PSU power.
+User travel assumption: full stroke 1000 motor steps; physically at half stroke, proposed reference 500 steps.
+Travel switches: NO, close to GND at limits; not installed yet.
+
+Firmware 0.4.2 programmed and all 30,614 application bytes read-back verified.
+The source profile sets MONITOR_ESTOP_AUXILIARY=false; D22 is unused.
+Firmware HELLO/CAPS via the real GUI service reports feature_flags=511 (0x1FF),
+emergency_stop_monitored=false, limit_contact_type=normally_open.
+Real controller status: fault_mask=0, active_interlock_mask=0, enabled=0, DISARMED.
+A0/A1 streaming approximately 100 Hz per channel. No motion commands sent.
+Physical scale, references, and load-cell calibrations remain unapplied.
+The 1000/500-step plan is shown as a draft with no fabricated millimeter conversion.
+
+GUI Stop All and controller watchdogs remain active. Physical power-stop operation
+is not sensed by Arduino: use GUI Stop All before restoring actuator power and
+verify/re-establish physical references before new motion. Physical stop action
+and installed limit behavior have not been qualified by this software session.
+
+Validation: 123 host/integration/UI tests passed (65.25s); sanitized native Core,
+production UART, and actual GPIO adapter tests passed. Mega compile succeeded.
+
+Uploader output:
+
+"/home/ian-goodfellow/.arduino15/packages/arduino/tools/avrdude/8.0.0-arduino1/bin/avrdude" "-C/home/ian-goodfellow/.arduino15/packages/arduino/tools/avrdude/8.0.0-arduino1/etc/avrdude.conf" -v  -patmega2560 -cwiring "-P/dev/ttyACM0" -b115200 -D "-Uflash:w:/tmp/loadframe-external-estop-update-6y8ra13u/load_frame_controller.ino.hex:i"
+New upload port: /dev/ttyACM0 (serial)
+Avrdude version 8.0-arduino.1
+Copyright see https://github.com/avrdudes/avrdude/blob/main/AUTHORS
+
+System wide configuration file is /home/ian-goodfellow/.arduino15/packages/arduino/tools/avrdude/8.0.0-arduino1/etc/avrdude.conf
+User configuration file /home/ian-goodfellow/.avrduderc does not exist
+
+Using port            : /dev/ttyACM0
+Using programmer      : wiring
+Setting baud rate     : 115200
+AVR part              : ATmega2560
+Programming modes     : SPM, ISP, HVPP, JTAG
+Programmer type       : Wiring
+Description           : Wiring bootloader using STK500 v2 protocol
+Programmer model      : AVRISP
+HW version            : 15
+FW Version Controller : 2.10
+SCK period            : 0.1 us
+
+AVR device initialized and ready to accept instructions
+Device signature = 1E 98 01 (ATmega2560)
+Reading 30614 bytes for flash from input file load_frame_controller.ino.hex
+in 1 section [0, 0x7795]: 120 pages and 106 pad bytes
+Writing 30614 bytes to flash
+Writing | ################################################## | 100% 4.95s
+Reading | ################################################## | 100% 3.93s
+30614 bytes of flash verified
+
+Avrdude done.  Thank you.

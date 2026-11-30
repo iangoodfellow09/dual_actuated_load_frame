@@ -16,6 +16,7 @@ calibration. To use the actual frame, select its Arduino Mega serial port and
 follow the commissioning procedure first.
 
 - [Operator guide](docs/OPERATOR_GUIDE.md)
+- [Arduino upload instructions and analog input pins](docs/ARDUINO_UPLOAD.md)
 - [Mega wiring and commissioning](docs/HARDWARE_WIRING.md)
 - [Implemented serial protocol](docs/SERIAL_PROTOCOL_V1.md)
 - [GUI control specification](docs/OPERATOR_GUI_SPEC.md)
@@ -47,6 +48,21 @@ automatically. The source data retain raw counts, voltage, calibrated/net force,
 device timestamps, estimated/target positions, and quality flags. Plotting does
 not reduce recorded resolution. Derived exports never overwrite original data.
 
+The reviewed operator workflow now includes a normal Stop Motion for positioning,
+live next-test validation, explicit setup/disconnect transitions, named test
+presets, calibration drafts and correction/revert, native Browse dialogs,
+human-readable fault recovery, and saved-run plots with selected-run PNG export.
+Measured ADC reference changes are available in Machine Setup and explicitly
+invalidate incompatible calibrations.
+
+For one-time firmware installation, extract
+`dist/firmware/load-frame-mega2560-v0.4.4.zip`, open its complete
+`firmware/load_frame_controller/load_frame_controller.ino` sketch in Arduino IDE,
+select Mega 2560/ATmega2560 and the board's port, then Verify and Upload. The
+conditioned voltage inputs are **A0 (cell 1)** and **A1 (cell 2)**, with signal
+return to **GND** according to the conditioner wiring. The linked upload guide
+includes the full procedure and the implemented interlock pins.
+
 ## Installation and developer validation
 
 These are technician steps, not the routine operator workflow. This checkout
@@ -77,9 +93,31 @@ pytest -q tests/ui
 The hardware-independent tests include 24-hour timestamp/phase mathematics;
 they do not substitute for a full 24-hour physical endurance run. Voltage
 accuracy, real interchannel skew, ISR/pulse timing, and stop behavior remain
-commissioning measurements. This implementation work does not flash firmware or
-move the actual load frame.
+commissioning measurements. The validation commands above do not flash firmware
+or move the actual load frame. A separately authorized upload of firmware 0.4.0
+to the connected Mega passed flash read-back and a disarmed 100 Hz serial check;
+see [the physical upload record](docs/verification/mega-upload-2026-11-18.txt).
 
 The planning documents describe the design and staged objectives. This README,
 the implemented protocol, and the operator/wiring guides describe the current
 release. Earlier text-command firmware documentation is marked historical.
+
+Current machine profile (2026-11-20): firmware **0.4.2** uses NO travel inputs and
+an independent actuator-power E-stop with no D22 monitoring. The uploaded Mega
+reports no active faults; physical scaling/references and load-cell calibration
+remain pending. See [the verified update](docs/verification/mega-external-estop-2026-11-20.txt).
+
+
+Manual positioning update (2026-11-30): the **Motor steps** view has a warning
+before enable, independent Jog In / Jog Out buttons, variable full-step
+increments, and Slow / Medium / Fast presets. The current drivers use 8×
+microstepping. Calibrated distance controls remain in the **Distance · mm** view.
+Firmware 0.4.4 fixes the pulse ISR's NO input interpretation and uses a 10 kHz
+pulse tick so the Mega can service acquisition while moving. Physical holding
+and the 40-full-step check were confirmed by the operator; force/distance
+calibration and physical travel-limit installation remain unfinished.
+
+The current manual benchmark profile also supports full-step DM542T operation
+(SW5–SW8 all ON, physically confirmed by the operator), exposing up to 5,000 full
+motor steps/s with the existing 5,000-pulse/s engine. Driver resolution and ramp
+acceleration are adjustable before enable and must match the physical setup.

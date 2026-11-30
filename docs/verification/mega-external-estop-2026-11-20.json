@@ -1,0 +1,236 @@
+{
+  "connection": {
+    "connected": true,
+    "connecting": false,
+    "simulated": false,
+    "port": "/dev/ttyACM0",
+    "capabilities": {
+      "board_code": 1,
+      "adc_bits": 10,
+      "channels": 2,
+      "wiring_confirmed": 1,
+      "minimum_rate_hz": 100,
+      "maximum_rate_hz": 100,
+      "rate_hz": 100,
+      "adc_reference_V": 5.0,
+      "max_step_sps": 5000,
+      "maximum_duration_ms": 86400000,
+      "feature_flags": 511,
+      "axis_config_mask": 0,
+      "calibration_mask": 0,
+      "board": "Arduino Mega 2560",
+      "limit_contact_type": "normally_open",
+      "emergency_stop_monitored": false,
+      "emergency_stop_contact_type": "external_power_cutoff",
+      "supported_rates_hz": [
+        100
+      ]
+    }
+  },
+  "machine": {
+    "device_time_us": 1375500,
+    "state_code": 0,
+    "fault_mask": 0,
+    "enabled": 0,
+    "acq_active": 1,
+    "axis_config_mask": 0,
+    "reference_mask": 0,
+    "calibration_mask": 0,
+    "force_limit_mask": 0,
+    "wiring_confirmed": 1,
+    "interlock_active_mask": 0,
+    "run_token": 0,
+    "sample_seq": 73,
+    "rate_hz": 100,
+    "adc_reference_V": 5.0,
+    "position1_steps": 0,
+    "position2_steps": 0,
+    "target1_steps": 0,
+    "target2_steps": 0,
+    "display_zero1_steps": 0,
+    "display_zero2_steps": 0,
+    "steps_per_mm1": 0.0,
+    "steps_per_mm2": 0.0,
+    "calibration_id1": 0,
+    "calibration_id2": 0,
+    "scheduled_scans": 73,
+    "acquired_scans": 73,
+    "overrun_count": 0,
+    "rx_error_count": 0,
+    "tx_drop_count": 0,
+    "final_sample_seq": 0,
+    "final_acq_time_us": 0,
+    "raw1": 247,
+    "raw2": 244,
+    "state": "DISARMED",
+    "simulated": false
+  },
+  "latest": {
+    "sample_seq": 99,
+    "device_time_us": 1630950,
+    "elapsed_s": 1.63095,
+    "run_token": 0,
+    "host_rx_utc": "2026-11-20T16:21:20.526Z",
+    "simulated": false,
+    "cell1_adc_raw": 241,
+    "cell2_adc_raw": 237,
+    "cell1_voltage_V": 1.1779081133919844,
+    "cell2_voltage_V": 1.1583577712609971,
+    "cell1_force_N": null,
+    "cell2_force_N": null,
+    "cell1_net_force_N": null,
+    "cell2_net_force_N": null,
+    "axis1_position_est_steps": 0,
+    "axis2_position_est_steps": 0,
+    "axis1_position_est_mm": null,
+    "axis2_position_est_mm": null,
+    "axis1_target_steps": 0,
+    "axis2_target_steps": 0,
+    "axis1_target_mm": null,
+    "axis2_target_mm": null,
+    "machine_state": 0,
+    "quality_flags": 3
+  },
+  "fault_details": [],
+  "readiness": [
+    {
+      "code": "connection",
+      "ready": true,
+      "message": "Controller connected"
+    },
+    {
+      "code": "interlocks",
+      "ready": true,
+      "message": "Travel inputs not triggered; physical E-stop status is external"
+    },
+    {
+      "code": "fault",
+      "ready": true,
+      "message": "No latched fault"
+    },
+    {
+      "code": "axes",
+      "ready": false,
+      "message": "Set mechanical calibration and travel limits"
+    },
+    {
+      "code": "reference",
+      "ready": false,
+      "message": "Establish each actuator's physical reference"
+    },
+    {
+      "code": "calibration",
+      "ready": false,
+      "message": "Calibrate, independently verify, and save both load cells"
+    },
+    {
+      "code": "idle",
+      "ready": true,
+      "message": "Ready for a new test"
+    },
+    {
+      "code": "capture",
+      "ready": true,
+      "message": "No calibration capture in progress"
+    },
+    {
+      "code": "sensors",
+      "ready": false,
+      "reason": "calibration",
+      "message": "Calibrate, independently verify, and save both load cells before force readings are available"
+    },
+    {
+      "code": "recipe",
+      "ready": true,
+      "message": "Motion envelope, speed, and acceleration are within limits"
+    }
+  ],
+  "manual_readiness": [
+    {
+      "code": "connection",
+      "ready": true,
+      "message": "Controller connected"
+    },
+    {
+      "code": "interlocks",
+      "ready": true,
+      "message": "Physical E-stop cuts actuator power directly; Arduino does not monitor it"
+    },
+    {
+      "code": "fault",
+      "ready": true,
+      "message": "No latched fault"
+    },
+    {
+      "code": "axes",
+      "ready": false,
+      "message": "Apply verified steps/mm and travel limits for both actuators in Machine Setup"
+    },
+    {
+      "code": "reference",
+      "ready": false,
+      "message": "Establish the known physical reference for both actuators in Machine Setup"
+    },
+    {
+      "code": "calibration",
+      "ready": false,
+      "message": "Calibrate, independently verify, and save both real load-cell measurement chains"
+    },
+    {
+      "code": "force_limits",
+      "ready": true,
+      "message": "Force stop limits configured"
+    },
+    {
+      "code": "capture",
+      "ready": true,
+      "message": "No calibration capture in progress"
+    },
+    {
+      "code": "idle",
+      "ready": true,
+      "message": "Positioning available"
+    },
+    {
+      "code": "sensors",
+      "ready": false,
+      "reason": "calibration",
+      "message": "Calibrate, independently verify, and save both load cells before force readings are available",
+      "detail_of": "calibration"
+    }
+  ],
+  "measured_rate_hz": 100.0,
+  "commissioning_draft": {
+    "axes": [
+      {
+        "axis": 1,
+        "full_stroke_steps": 1000,
+        "proposed_current_reference_steps": 500
+      },
+      {
+        "axis": 2,
+        "full_stroke_steps": 1000,
+        "proposed_current_reference_steps": 500
+      }
+    ],
+    "units": "motor_steps",
+    "verified": false,
+    "applied_to_controller": false,
+    "millimeters_per_step": null
+  },
+  "motion_commands_sent": false,
+  "artifact": {
+    "firmware_version": "0.4.2",
+    "port": "/dev/ttyACM0",
+    "stage": "/tmp/loadframe-external-estop-update-6y8ra13u",
+    "archive_sha256": "2addb0b06fafecb47ca9cfccb05007909bfeba5a1aa5af2dabba15aaa526dfc2",
+    "hex_sha256": "1e752f6c442442c5c11af0b6e5041f06992a7d58c4e9b5966bfd0e5d6e12b45b",
+    "exit_code": 0,
+    "physical_emergency_stop": "User reports direct actuator PSU cutoff; not monitored by Arduino"
+  },
+  "physical_emergency_stop_reported_installed": true,
+  "physical_emergency_stop_tested": false,
+  "travel_limit_switches_installed": false,
+  "flash_readback_verified_bytes": 30614,
+  "automated_tests": "123 passed; native Core/UART/GPIO ASan/UBSan checks passed"
+}

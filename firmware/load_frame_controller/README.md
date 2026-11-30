@@ -1,4 +1,4 @@
-# Load frame firmware 0.4.0
+# Load frame firmware 0.4.4
 
 Arduino Mega 2560 firmware for the LabVIEW operator application: independent
 bounded jog/manual moves, explicit-center dual-axis sine trajectories, two-channel

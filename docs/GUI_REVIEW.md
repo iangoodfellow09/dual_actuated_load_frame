@@ -1,4 +1,66 @@
-# GUI review and remaining work
+# GUI review and resolutions
+
+## Current commissioning profile — 2026-11-20
+
+The user reports a physical E-stop wired directly to actuator PSU power. Firmware
+0.4.2 leaves D22 unused and advertises this explicitly; the GUI shows a neutral
+**external power cutoff / not monitored** status. NO travel-limit inputs on
+D23–D26 close to ground when triggered. They are not installed yet; an inactive
+NO input cannot prove installation. GUI Stop All and watchdogs remain active.
+The physical power-stop action is not automatically observed by software; use
+GUI Stop All before restoring actuator power and verify position references.
+
+The verified live controller now reports fault mask 0, input mask 0, drivers
+disabled, and 100 Hz acquisition. The 1000-step full-stroke / 500-step midpoint
+model is retained as a draft only; it supplies no physical mm scale and does not
+configure or reference the mechanism. Real load-cell calibration is also pending.
+
+Unreferenced distance readouts now show an em dash and raw step counter; logged
+physical distances remain blank until referenced. An application-link loss
+disables positioning and hides stale readouts. A monitored, open stop input still
+cannot be cleared by Reset on legacy/monitored profiles. Existing firmware
+contact profiles remain decoded correctly.
+
+Validation: **123 host, integration, and browser tests**, sanitized native
+controller/UART/GPIO tests, Mega compile, and physical flash read-back passed.
+See [the current machine verification record](verification/mega-external-estop-2026-11-20.txt).
+No actuator motion was commanded.
+
+## Resolution status — 2026-11-18
+
+All six workflow findings below and the smaller GUI improvements have been
+implemented. The original review is preserved afterward as the record of the
+reproduced problems; its line numbers and present-tense descriptions refer to
+the earlier implementation.
+
+| Review finding | Implemented behavior | Regression coverage |
+| --- | --- | --- |
+| 1. Setup validation | Validate both mechanical configurations and reference bounds before device changes; explicitly confirm setup changes that disable enabled drives. Unrepresentable controller step bounds are rejected too. | `tests/host/test_gui_fixes.py`; manual/setup browser regression |
+| 2. Manual normal stop | Position Actuators has Stop Motion; normal stop accepts manual and automatic motion without deliberately latching Stop All. | Manual-stop browser regression; host workflow tests |
+| 3. Visible draft | Validate next-test travel, speed, acceleration, numeric fields, duration, rate, and force limits while editing; highlight errors and disable Start; show active and next-test summaries separately. | Draft-validation and named-presets browser regression |
+| 4. Saved-run plots | Load bounded recorded data; review force/time or force/estimated-position with interval selection and zoom; export PNG plus selected-run provenance with identity checks. | `tests/host/test_history.py`; `tests/ui/test_historical_results.py` |
+| 5. Connection guards | Lock device selection/Connect while connected; deliberate active Disconnect asks for Stop and Save and finalizes the run before disconnecting. | Connection/manual-stop and disconnect browser regressions; host guards |
+| 6. Calibration recovery | Keep edits in a separate draft; cancel/use active, copy active, load a compatible verified calibration, edit/exclude/include/delete/recapture points with a reason, and display stability and residuals. | Calibration browser regression; host draft/audit/compatibility tests |
+| Smaller improvements | Named test presets; native output/CSV Browse; readable fault causes and recovery; measured ADC reference with explicit calibration invalidation; compact pre-start summary. | Preset browser regression; host preset/reference/dialog/fault tests |
+
+The browser workflow regressions are in `tests/ui/test_gui_review_fixes.py`.
+Final validation passed **90 host, integration, and browser tests**, the native
+firmware sanitizer suite, and a Mega compile. The actual LabVIEW window was also
+checked for Connect, Browse/cancel, and a finite manual move followed by normal
+Stop Motion. See [the verification record](verification/gui-review-fixes.txt).
+Tests use isolated simulation and virtual serial endpoints. They do not verify
+real voltage accuracy, physical stop/limit behavior, a higher acquisition rate,
+or physical 24-hour endurance. Current acquisition remains the implemented
+100 Hz-per-channel profile. Position is estimated from commanded motor steps;
+the GUI labels this and does not claim an independent displacement measurement.
+
+Changing the measured ADC reference clears incompatible active/draft force
+calibrations and tares. It does not remove physical position references or disable
+the drives. Installing the planned physical protection circuits, qualifying the
+complete FUTEK measurement chains, and commissioning the mechanism remain
+hardware work.
+
+## Original review
 
 Reviewed 2026-11-18 on `feature/labview-load-frame`. Review only: the application
 and the running operator window were not modified. Reproductions used temporary,
@@ -121,3 +183,38 @@ draft/recovery. Then add presets, file selection, and readable diagnostics.
 Real voltage accuracy, physical stop/limit behavior, maximum reliable rate above
 the implemented 100 Hz profile, and a full physical 24-hour run remain separate
 commissioning work.
+
+
+## Manual control revision — 2026-11-30
+
+The Position page now uses one pair of actuator cards with a Motor steps /
+Distance view switch. Motor-step control requires an explicit warning before
+holding is enabled. Jog In / Out renews a 200 ms firmware lease while held and
+stops on release, focus loss, or leaving the tab. Step In / Out accepts a whole
+1–1,000 full-step increment and returns immediately so Stop Motion remains
+responsive. Slow/Medium/Fast select 5/25/100 full motor steps/s independently.
+The current driver profile converts each full step into eight STEP pulses.
+
+Session IDs, a stop epoch, and cancelled jog identifiers reject delayed movement
+requests after a release, Stop, or reconnect. Numeric bounds are not presented
+as physical travel protection. Force and distance calibration remain separate;
+manual enable does not manufacture either. Stop Motion retains holding, while
+Disable manual control releases it. All mode-entry changes clear the physical
+references and require normal mechanical setup before calibrated operation.
+
+
+Speed-range extension: both actuator cards now offer 5/25/50/100/250/375/500/625
+full motor steps/s in two compact rows. Slow (5) remains the default. Manual
+controller configuration uses the same 5,000 STEP-pulse/s ceiling advertised by
+the Mega, with the existing acceleration and jog lease unchanged. Higher speed
+selection changes the next operator-requested movement; it never starts motion.
+
+
+Full-step test profile: the operator confirmed SW5–SW8 all ON on both DM542Ts.
+The GUI can now match Full-step (one pulse/full step, ceiling 5,000 full steps/s)
+or 8× (eight pulses/full step, ceiling 625). Changing resolution requires physical
+switch confirmation, clears physical references, and preserves normal test guards.
+Driver resolution and acceleration are saved after an acknowledged successful
+enable. Acceleration is adjustable from 10 to 100,000 full steps/s² before enable;
+the current full-step benchmark profile is 5,000 steps/s². The original 10 kHz
+pulse engine, 100 Hz acquisition, raw pulse ceiling, and local watchdogs remain.

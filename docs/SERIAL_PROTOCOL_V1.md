@@ -1,6 +1,6 @@
 # Load frame serial protocol v1
 
-Implementation contract for firmware **0.4.0**, Arduino Mega 2560. This supersedes
+Implementation contract for firmware **0.4.4**, Arduino Mega 2560. This supersedes
 the design draft. The operator uses the GUI; the protocol is a developer and
 commissioning interface. Only the **100 Hz two-channel profile** is implemented.
 Physical sampling accuracy, pulse timing, maximum load, and 24-hour endurance
@@ -129,8 +129,12 @@ axis_config_mask, calibration_mask
 ```
 
 Board code 1 means Mega 2560; maximum duration is 86,400,000 ms. Feature flags
-currently `0x7F`: raw acquisition, manual motion, sine trajectories, interlocks,
-64-bit time, calibration, and reference handling. The interlock-profile flag
+are `0x1FF` in the NO-limit/external-power-stop profile: bits 0–6 retain raw acquisition, manual
+motion, sine trajectories, interlocks, 64-bit time, calibration, and reference
+handling. Bit 7 means NO travel-limit contacts; when absent (legacy `0x7F`), the
+travel-limit contacts are NC. Bit 8 means the physical E-stop cuts external power and no auxiliary input is
+monitored. When bit 8 is absent, the emergency-stop auxiliary contact is NC.
+The GPIO layer masks D22 out only in the external-power-stop profile. The interlock-profile flag
 describes the compiled pin map; it is not evidence that contacts are connected or
 healthy. Actual contact bits are in status.
 
@@ -164,7 +168,7 @@ axis2_target_steps, state_at_trigger, quality_flags
 ```
 
 This becomes 55 wire bytes including COBS and delimiter, or 5,500 B/s at 100 Hz.
-Acquisition time is a 64-bit device microsecond timeline with 50 µs timer
+Acquisition time is a 64-bit device microsecond timeline with 100 µs timer
 resolution. The record snapshots motion at the A0 trigger; A1 follows the first
 conversion. Interchannel skew and real-clock accuracy must be measured on the
 fixture. Do not describe the channels as simultaneous.
@@ -212,7 +216,7 @@ must leave the run incomplete.
 Local protection includes 500 ms healthy-host deadline while enabled, 50 ms
 fresh-sample deadline during manual/armed/running motion, jog lease expiry,
 50 ms planner lease in the pulse ISR, and a 250 ms hardware watchdog. Timer 3
-services pulses at nominal 20 kHz; Timer 5 triggers acquisition at 100 Hz.
+services pulses at nominal 10 kHz; Timer 5 triggers acquisition at 100 Hz.
 Contact/pulse/timing latencies require physical measurement before loaded use.
 
 ## Verification

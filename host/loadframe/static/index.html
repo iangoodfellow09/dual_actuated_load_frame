@@ -15,7 +15,8 @@
   <div class="top-state"><span class="muted">Machine</span><strong id="machine-state">—</strong></div>
   <button class="stop-all" id="stop-all" type="button">■ STOP ALL<span>Electronic stop · both actuators</span></button>
 </header>
-<div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+<div class="notice" id="notice" role="status" aria-live="polite" hidden><span id="notice-message"></span><button id="notice-close" type="button" aria-label="Dismiss notification">×</button></div>
+<div id="unloaded-banner" class="unloaded-banner" role="status" hidden>Unloaded actuator check · force calibration bypassed · automatic tests locked</div>
 <nav class="tabs" aria-label="Load frame workspace">
   <button class="tab active" data-page="test" aria-current="page">Test setup</button>
   <button class="tab" data-page="position">Position actuators</button>
@@ -79,11 +80,22 @@
 
   <section class="page" id="page-position" hidden>
     <div class="page-heading"><div><h1>Position the actuators</h1><p>Move each actuator independently before a test. Hold a jog button to move; release it to stop.</p></div><div class="button-row"><button class="secondary large normal-stop" id="position-stop">■ Stop Motion</button><button class="secondary" id="zero-both">Zero both distances</button></div></div>
+    <section id="position-readiness" class="position-readiness" aria-live="polite" hidden></section>
+    <section class="position-toolbar" aria-label="Positioning units and manual controls">
+      <div class="position-mode-switch" role="group" aria-label="Positioning units"><button id="position-mode-steps" type="button" aria-pressed="false">Motor steps</button><button id="position-mode-distance" type="button" aria-pressed="false">Distance · mm</button></div>
+      <div id="manual-session"><span id="manual-session-state" class="manual-session-state">Controls disabled</span><button id="manual-enable" class="primary" type="button">Enable manual control</button></div>
+      <details id="manual-driver-settings" class="manual-driver-settings">
+        <summary id="manual-profile-summary">Driver resolution and acceleration</summary>
+        <div class="manual-profile-fields"><label>Physical driver setting<select id="manual-resolution"><option value="8">8× microstep · SW5–SW8 OFF / OFF / ON / ON</option><option value="1">Full-step · SW5–SW8 ON / ON / ON / ON</option></select></label><label>Acceleration <span class="unit">full motor steps / s²</span><input id="manual-acceleration" type="number" min="10" max="100000" step="100" value="400"></label></div>
+        <p class="small muted">The resolution must match both physical DM542Ts. Switch off driver power before changing DIP switches. Disable manual controls before changing these settings. Higher acceleration reaches the selected speed sooner and may cause missed steps.</p>
+      </details>
+      <p id="manual-session-note" class="small muted">Enable controls after reading the warning. Jog while holding a button; click Step for the amount entered.</p>
+    </section>
     <div class="position-grid">
       <section class="panel position-card"><h2><span class="axis-dot one"></span>Actuator 1</h2><div class="position-value"><span id="position-1">—</span><small>mm · estimated distance</small></div><div class="field-row"><label>Jog speed <span class="unit">mm / s</span><input id="jog-speed-1" type="number" min="0.01" max="20" step="0.1" value="0.5"></label><button class="secondary zero-axis" data-axis="1">Zero distance</button></div><div class="jog-buttons"><button class="jog retract" data-axis="1" data-direction="-1">− Retract<span>Hold to move</span></button><button class="jog extend" data-axis="1" data-direction="1">+ Extend<span>Hold to move</span></button></div><div class="increment-row"><label>Increment <span class="unit">mm</span><input id="increment-1" type="number" min="0.001" max="10" step="0.1" value="0.1"></label><button class="secondary step-axis" data-axis="1" data-direction="-1">Move −</button><button class="secondary step-axis" data-axis="1" data-direction="1">Move +</button></div><p class="small muted">Zero changes the displayed reference. It does not move the actuator or change machine travel limits.</p></section>
       <section class="panel position-card"><h2><span class="axis-dot two"></span>Actuator 2</h2><div class="position-value"><span id="position-2">—</span><small>mm · estimated distance</small></div><div class="field-row"><label>Jog speed <span class="unit">mm / s</span><input id="jog-speed-2" type="number" min="0.01" max="20" step="0.1" value="0.5"></label><button class="secondary zero-axis" data-axis="2">Zero distance</button></div><div class="jog-buttons"><button class="jog retract" data-axis="2" data-direction="-1">− Retract<span>Hold to move</span></button><button class="jog extend" data-axis="2" data-direction="1">+ Extend<span>Hold to move</span></button></div><div class="increment-row"><label>Increment <span class="unit">mm</span><input id="increment-2" type="number" min="0.001" max="10" step="0.1" value="0.1"></label><button class="secondary step-axis" data-axis="2" data-direction="-1">Move −</button><button class="secondary step-axis" data-axis="2" data-direction="1">Move +</button></div><p class="small muted">Position is estimated from emitted motor steps until independent displacement sensors are installed.</p></section>
     </div>
-    <section class="panel"><div class="section-title"><h2>Current load</h2><span class="muted">Force tare is separate from distance zero</span></div><div class="load-row"><div><span class="axis-dot one"></span>Load cell 1 <strong id="position-force-1">— N</strong><button class="secondary tare-cell" data-channel="1">Tare force 1</button></div><div><span class="axis-dot two"></span>Load cell 2 <strong id="position-force-2">— N</strong><button class="secondary tare-cell" data-channel="2">Tare force 2</button></div></div></section>
+    <section class="panel" id="position-loads"><div class="section-title"><h2>Current load</h2><span class="muted">Force tare is separate from distance zero</span></div><div class="load-row"><div><span class="axis-dot one"></span>Load cell 1 <strong id="position-force-1">— N</strong><button class="secondary tare-cell" data-channel="1">Tare force 1</button></div><div><span class="axis-dot two"></span>Load cell 2 <strong id="position-force-2">— N</strong><button class="secondary tare-cell" data-channel="2">Tare force 2</button></div></div></section>
   </section>
 
   <section class="page" id="page-calibration" hidden>
@@ -120,6 +132,7 @@
 <dialog id="stop-dialog"><h2>Electronic stop requested</h2><p>Both actuators are being stopped. Further motion remains inhibited until you reset the stop and start a new operation.</p><p id="stop-dialog-state">Waiting for device confirmation…</p><button class="secondary" id="close-stop-dialog">Close message</button></dialog>
 <dialog id="confirm-action-dialog"><h2 id="confirm-action-title">Confirm setup change</h2><p id="confirm-action-message"></p><div class="button-row"><button class="secondary" id="confirm-action-cancel">Cancel</button><button class="primary" id="confirm-action-accept">Continue</button></div></dialog>
 <dialog id="cal-point-dialog"><h2 id="cal-point-title">Correct calibration point</h2><label id="cal-point-force-label">Known reference force (N)<input id="cal-point-force" type="number" step="any"></label><label>Reason for this change<input id="cal-point-reason" maxlength="250" placeholder="e.g. Corrected the entered reference weight"></label><div class="button-row"><button class="secondary" id="cal-point-cancel">Cancel</button><button class="primary" id="cal-point-accept">Apply change</button></div></dialog>
+<script src="/select-menus.js"></script>
 <script src="/app.js"></script>
 <script src="/results.js"></script>
 </body>

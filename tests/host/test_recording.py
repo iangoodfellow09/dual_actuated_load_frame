@@ -67,6 +67,21 @@ def test_force_invalidity_keeps_raw_evidence():
     assert value["cell2_force_N"] is not None
 
 
+@pytest.mark.parametrize('reference_bit', [Quality.REFERENCE1_VALID, Quality.REFERENCE2_VALID])
+def test_unreferenced_position_does_not_claim_a_distance(reference_bit):
+    flags = int(Quality.CELL1_VALID | Quality.CELL2_VALID | reference_bit)
+    value = sample_values(sample(2, flags), [demo_calibration(1), demo_calibration(2)],
+                          [AxisConfig(), AxisConfig()], [0, 0], [0, 0], 5, 10)
+    referenced_axis = 1 if reference_bit == Quality.REFERENCE1_VALID else 2
+    unreferenced_axis = 3 - referenced_axis
+    assert value[f'axis{referenced_axis}_position_est_mm'] is not None
+    assert value[f'axis{unreferenced_axis}_position_est_mm'] is None
+    assert value[f'axis{unreferenced_axis}_target_mm'] is None
+    assert value['axis1_position_est_steps'] == 2
+    assert value['axis2_position_est_steps'] == -2
+    assert value['cell1_force_N'] is not None
+
+
 def test_export_averages_without_retaining_an_entire_day(tmp_path):
     logger = recorder(tmp_path)
     logger.set_start(sample(1).device_time_us, 5)

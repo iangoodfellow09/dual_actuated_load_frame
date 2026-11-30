@@ -54,7 +54,7 @@ class AxisConfig:
     invert_direction: bool = False
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "AxisConfig":
+    def from_dict(cls, data: dict[str, Any], *, maximum_speed: float = 1000) -> "AxisConfig":
         """Validate an axis configuration from a GUI request or stored document."""
         if not isinstance(data, dict):
             raise ValidationError("Actuator settings must be an object")
@@ -62,7 +62,7 @@ class AxisConfig:
             finite(data.get("steps_per_mm", 400), "Steps/mm", 0.001, 1_000_000),
             finite(data.get("minimum_mm", -25), "Minimum travel", -1_000_000, 1_000_000),
             finite(data.get("maximum_mm", 25), "Maximum travel", -1_000_000, 1_000_000),
-            finite(data.get("max_speed_mm_s", 5), "Maximum speed", 0.001, 1000),
+            finite(data.get("max_speed_mm_s", 5), "Maximum speed", 0.001, maximum_speed),
             finite(data.get("acceleration_mm_s2", 20), "Acceleration", 0.001, 100_000),
             boolean(data.get("invert_direction", False), "Direction inversion"),
         )

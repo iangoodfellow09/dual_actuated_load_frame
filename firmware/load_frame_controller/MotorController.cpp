@@ -4,6 +4,7 @@
 #include "MotorController.h"
 #include "Controller.h"
 #include "Config.h"
+#include "Safety.h"
 
 #if !defined(__AVR_ATmega2560__)
 #error "This firmware profile targets Arduino Mega 2560; validate pins/timers before porting."
@@ -52,11 +53,12 @@ void updateMotorEnables() {
 
 /** Fixed service tick: all pin operations are direct, bounded register writes. */
 void servicePulseInterrupt() {
-    // Falling edges first: previous STEP high lasts one 50 us tick.
+    // Falling edges first: previous STEP high lasts one timer tick.
     PORTH &= ~_BV(PH5);  // Mega D8.
     PORTB &= ~_BV(PB5);  // Mega D11.
     if (++clockLow == 0) ++clockHigh;
-    uint8_t contacts = PINA & 0x1f;  // Mega D22..D26, high = open/tripped.
+    // The ISR and main loop must use the same NO/NC and enabled-input profile.
+    uint8_t contacts = readActiveInterlocks();
     PulseOutput pulse = controllerCore.pulseTick(contacts);
     uint8_t directions = pulse.direction ^ controllerCore.directionInvertMask();
     if (directions & 1) PORTH |= _BV(PH6); else PORTH &= ~_BV(PH6);  // D9.

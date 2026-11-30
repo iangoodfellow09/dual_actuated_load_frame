@@ -1,15 +1,19 @@
 # Mega 2560 wiring and commissioning profile
 
-This documents the implemented pin assignment for firmware 0.4.0. The user has
+This documents the implemented pin assignment for firmware 0.4.4. The user has
 confirmed a Mega and two conditioned FUTEK **0–5 V** channels. Limit switches and
-the physical emergency-stop circuit are planned; they have not been installed or
-verified by this software work. No firmware was flashed and no hardware moved.
+the Arduino travel inputs are planned and not installed. The user reports an
+independent physical emergency stop wired directly to actuator power; its
+operation has not been tested by this software work. Firmware 0.4.0 was uploaded to the connected Mega
+with flash read-back verification on 2026-11-18; a brief 100 Hz raw acquisition
+check passed with drivers disabled. All five protection inputs read open. No
+motor motion was commanded. See [the upload record](verification/mega-upload-2026-11-18.txt).
 
 ## Inputs and motor outputs
 
 | Function | Mega pin | Behavior |
 | --- | --- | --- |
-| Actuator 1 STEP | D8 | Nominal 50 µs high pulse; ≤5,000 pulses/s |
+| Actuator 1 STEP | D8 | Nominal 100 µs high pulse; ≤5,000 pulses/s |
 | Actuator 1 DIR | D9 | Coordinate-positive output, reversed by configured direction mapping |
 | Actuator 1 ENABLE | D10 | LOW enabled, HIGH disabled |
 | Actuator 2 STEP | D11 | Same timing profile |
@@ -17,27 +21,49 @@ verified by this software work. No firmware was flashed and no hardware moved.
 | Actuator 2 ENABLE | D13 | LOW enabled, HIGH disabled |
 | FUTEK conditioner 1 output | A0 | 0–5 V conditioned measurement |
 | FUTEK conditioner 2 output | A1 | 0–5 V conditioned measurement |
-| Emergency-stop auxiliary contact | D22 | Normally closed to ground when healthy |
-| Axis 1 minimum limit | D23 | Normally closed to ground when healthy |
-| Axis 1 maximum limit | D24 | Normally closed to ground when healthy |
-| Axis 2 minimum limit | D25 | Normally closed to ground when healthy |
-| Axis 2 maximum limit | D26 | Normally closed to ground when healthy |
+| Emergency-stop auxiliary contact | D22 | Unused in the external power-stop profile |
+| Axis 1 minimum limit | D23 | Normally open; closes to ground at minimum |
+| Axis 1 maximum limit | D24 | Normally open; closes to ground at maximum |
+| Axis 2 minimum limit | D25 | Normally open; closes to ground at minimum |
+| Axis 2 maximum limit | D26 | Normally open; closes to ground at maximum |
 
-The motor pin mapping preserves the existing DM542T common-anode baseline. Verify
-the exact driver wiring, voltage/logic requirements, and enable behavior against
-the installed drivers before connecting the mechanism. The software electronic
-stop inhibits STEP pulses and retains holding torque by default; it does not
-establish a physical power/brake stop circuit.
+The user confirmed DM542T drivers with **common-cathode** signal wiring on
+2026-11-30: PUL−, DIR−, and ENA− share the signal return with Mega GND. Connect
+the table's STEP, DIR, and ENABLE outputs to PUL+, DIR+, and ENA+ respectively.
+LOW enables holding on the current wiring; both motors' holding torque was
+physically confirmed. The original DIP positions (SW1–SW6 OFF, SW7–SW8 ON)
+selected 8× microstepping. Later on 2026-11-30, the operator confirmed both
+drivers were changed, with driver power off, to SW5–SW8 all ON for full-step
+operation. SW1–SW4 were to remain unchanged. The GUI stores the matching
+resolution separately from verified physical distance calibration. Confirm the installed driver version
+and its logic-voltage selector against its own manual when changing wiring.
 
-All five interlock inputs use `INPUT_PULLUP`: closed NC contact to Mega ground is
-LOW/healthy; open contact or missing connection is HIGH/tripped. Unwired inputs
-will therefore block real automatic tests. Simulation supplies virtual contacts
-and remains visibly labeled Simulation. Never bridge inputs just to bypass a
-missing physical protection system during loaded testing.
+The electronic stop inhibits STEP pulses and retains holding torque by default.
+It does not establish a physical power/brake stop circuit. The software's
+relative counter and numeric bounds do not locate the mechanism or establish
+its physical end-of-travel positions.
+
+The four travel inputs use `INPUT_PULLUP` and **NO** contacts: open is not
+triggered, closing to GND is a reached limit. An absent NO switch reads the same
+as an untriggered one, so this does not verify installation or wire continuity.
+Test the installed switches individually before relying on them.
+
+Firmware 0.4.4 does not initialize or monitor D22: `MONITOR_ESTOP_AUXILIARY=false`.
+The installed physical stop cuts actuator power directly and independently of USB
+and software. The GUI reports **external power cutoff, not monitored**, never a
+healthy/read-back state. GUI Stop All, watchdogs, force limits, and travel-limit
+processing remain active. Without an auxiliary feedback contact, the controller
+cannot detect a physical power stop and may continue planning/counting steps
+while motor power is absent. Use GUI Stop All **before restoring actuator power**,
+then verify or re-establish physical references before any new motion.
+
+Capability bit 7 identifies NO travel limits; bit 8 identifies an external
+physical stop with no auxiliary monitoring. Earlier profiles remain decoded by
+the host. `LIMIT_SWITCHES_NORMALLY_CLOSED` and `MONITOR_ESTOP_AUXILIARY` select the
+compiled wiring profile; changing them requires rebuilding and checking wiring.
 
 The physical emergency-stop path must operate independently of application/USB
-software according to the fixture's required brake/power behavior; D22 monitors
-an auxiliary contact. A GUI Stop All or a Mega input alone is not that independent
+software according to the fixture's required brake/power behavior; the current D22 input is unused. A GUI Stop All or a Mega input alone is not that independent
 circuit. Verify the actual stop action and stopping distance on the fixture.
 
 ## Analog measurement
@@ -48,17 +74,26 @@ Verify actual conditioner model, supply, output range, zero offset, bandwidth,
 ground compatibility, and input protection. Do not apply ±10 V or another
 out-of-range signal to a Mega analog input.
 
+The usable working span must have headroom inside the measured ADC rails. Raw
+counts of **0 or 1023** are treated as clipped and cannot be accepted for a
+calibration capture or valid force measurement. A conditioner that sits at exactly
+0 V with no load, or reaches the ADC reference at the largest intended load,
+therefore needs a model-appropriate output offset/span before calibration. Verify
+the actual FUTEK conditioner settings and the expected load range; do not assume
+that a nominal “0–5 V” specification guarantees this headroom.
+
 The implemented ADC is the Mega's 10-bit ADC with AVcc reference. A0 is converted
 first, A1 second. The recorded reference voltage is a measured commissioning
-value; changing it in SET_ACQ invalidates both force calibrations. Supply/reference
-drift, electrical noise, quantization, conditioner filtering, and channel skew
+value; changing it through the GUI invalidates both force calibrations and clears
+their tare values, but does not disable the drives or clear physical references.
+Supply/reference drift, electrical noise, quantization, conditioner filtering, and channel skew
 belong in the measured system accuracy budget. A plausible in-range voltage is
 not proof against all disconnected-sensor failures.
 
 ## Resource allocation
 
-- Timer 3: 20 kHz pulse/clock service; direct register access for the fixed STEP/DIR
-  map. STEP highs nominally last one 50 µs tick; direction changes get at least
+- Timer 3: 10 kHz pulse/clock service; direct register access for the fixed STEP/DIR
+  map. STEP highs nominally last one 100 µs tick; direction changes get at least
   one tick before a rising STEP.
 - Timer 5: 100 Hz scan trigger; ADC-complete ISR converts A0 then A1.
 - Timer 0: retained for the Arduino core; the load-frame timeline uses an extended
@@ -75,7 +110,7 @@ still need measurement.
 
 ## Commissioning sequence
 
-1. Verify wiring with motor power isolated. Verify all five input states in the
+1. Verify wiring with motor power isolated. Verify the four travel input states in the
    application by opening each contact individually; match minimum/maximum labels
    to physical positive coordinate direction.
 2. Confirm the independent physical stop/brake/power behavior and the software
@@ -85,11 +120,13 @@ still need measurement.
 4. Establish the known physical reference for each axis while disabled. Removing
    drive enable invalidates references; distance zero is a separate display
    operation and never erases machine travel limits.
-5. Verify each low-speed jog and incremental move unloaded, including release,
-   focus loss, jog lease expiry, limit trip, host loss, and reset/reconnect.
-6. Measure ADC reference and known input voltages, then calibrate each complete
+5. Measure ADC reference and known input voltages, then calibrate each complete
    FUTEK chain with known applied loads and a separate check load. Set untared
-   force limits from the actual cell/fixture ratings.
+   force limits from the actual cell/fixture ratings. Save and verify both
+   calibrations before requesting real manual motion; jog and incremental moves
+   require these conversions so force limits can be applied.
+6. Verify each low-speed jog and incremental move unloaded, including release,
+   focus loss, jog lease expiry, limit trip, host loss, and reset/reconnect.
 7. Measure STEP/DIR timing, scan rate, interchannel skew, noise with motors on,
    sequence continuity, and buffer use at maximum intended simultaneous motion.
    Qualify 100 Hz and full-duration operation before declaring them commissioned.
