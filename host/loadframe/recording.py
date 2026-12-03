@@ -22,11 +22,14 @@ from .calibration import Calibration, atomic_json, utc_now
 from .errors import RecordingError, ValidationError
 from .models import AxisConfig, Recipe, finite
 from .protocol import Quality, Sample
+from .loadcell_defaults import LBF_TO_N, over_warning, profile_spec
 
 COLUMNS = [
     "run_id", "session_id", "sample_seq", "device_time_us", "elapsed_s", "host_rx_utc",
     "cell1_adc_raw", "cell2_adc_raw", "cell1_voltage_V", "cell2_voltage_V",
     "cell1_force_N", "cell2_force_N", "cell1_net_force_N", "cell2_net_force_N",
+    "cell1_force_lbf", "cell2_force_lbf", "cell1_net_force_lbf", "cell2_net_force_lbf",
+    "cell1_over_200lbf", "cell2_over_200lbf",
     "axis1_position_est_steps", "axis2_position_est_steps", "axis1_position_est_mm", "axis2_position_est_mm",
     "axis1_target_steps", "axis2_target_steps", "axis1_target_mm", "axis2_target_mm", "machine_state", "quality_flags",
 ]
@@ -46,7 +49,7 @@ def sample_values(sample: Sample, calibrations: list[Calibration | None], config
         valid = bool(sample.quality & valid_bit) and not bool(sample.quality & invalid_bits)
         if calibration and calibration.minimum_voltage_V is not None and calibration.maximum_voltage_V is not None:
             valid = valid and calibration.minimum_voltage_V <= voltage <= calibration.maximum_voltage_V
-        if valid and calibration and calibration.ready:
+        if valid and calibration and calibration.conversion_available:
             force = calibration.force(voltage)
             forces.append(force)
             net.append(force - tares_N[index])
@@ -62,6 +65,11 @@ def sample_values(sample: Sample, calibrations: list[Calibration | None], config
         "cell2_voltage_V": volts[1] if sample.quality & 2 else None,
         "cell1_force_N": forces[0], "cell2_force_N": forces[1],
         "cell1_net_force_N": net[0], "cell2_net_force_N": net[1],
+        "cell1_force_lbf": forces[0] / LBF_TO_N if forces[0] is not None else None,
+        "cell2_force_lbf": forces[1] / LBF_TO_N if forces[1] is not None else None,
+        "cell1_net_force_lbf": net[0] / LBF_TO_N if net[0] is not None else None,
+        "cell2_net_force_lbf": net[1] / LBF_TO_N if net[1] is not None else None,
+        "cell1_over_200lbf": over_warning(forces[0]), "cell2_over_200lbf": over_warning(forces[1]),
         "axis1_position_est_steps": positions[0], "axis2_position_est_steps": positions[1],
         "axis1_position_est_mm": (positions[0] - zeros_steps[0]) / configs[0].steps_per_mm if referenced[0] else None,
         "axis2_position_est_mm": (positions[1] - zeros_steps[1]) / configs[1].steps_per_mm if referenced[1] else None,
@@ -128,6 +136,11 @@ class RunLogger:
             "position_source": "emitted_step_estimate", "zeros_steps": self.zeros_steps,
             "tares_N": self.tares_N, "parts": [], "sample_count": 0,
             "calibration_ids": [cal.calibration_id if cal else None for cal in calibrations],
+            "force_conversion_sources": ["nominal" if cal and cal.source == "nominal" else
+                                         "simulation" if cal and cal.simulated else
+                                         "verified_calibration" if cal and cal.ready else "unavailable"
+                                         for cal in calibrations],
+            "load_cell_defaults": profile_spec(),
             "firmware_expected_version": "0.4.4", "firmware_version_verified": False,
             "firmware_identity_note": "Protocol v1 controller does not report a firmware build identity",
             "flush_interval_s": 1.0, "maximum_unflushed_data_window": "up to one second plus filesystem buffering; fsync at each flush",
@@ -380,7 +393,9 @@ def export_csv(directory: Path, output: Path, columns: list[str] | None = None,
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".partial")
     rows_written = skipped_unanchored = 0
-    averaged_columns = set(selected) - {"run_id", "host_rx_utc", "sample_seq", "machine_state", "quality_flags", "session_id"}
+    warning_columns = {"cell1_over_200lbf", "cell2_over_200lbf"} & set(selected)
+    averaged_columns = set(selected) - {"run_id", "host_rx_utc", "sample_seq", "machine_state", "quality_flags", "session_id"} - warning_columns
+    warnings: dict[str, int] = {}
     bucket_index: int | None = None
     first_row: dict[str, str] | None = None
     sums: dict[str, float] = {}
@@ -397,6 +412,8 @@ def export_csv(directory: Path, output: Path, columns: list[str] | None = None,
             values[key] = sums[key] / counts[key] if counts.get(key, 0) else ""
         if "quality_flags" in selected:
             values["quality_flags"] = quality
+        for key in warning_columns:
+            values[key] = warnings.get(key, "")
         writer.writerow(values)
         rows_written += 1
 
@@ -428,6 +445,11 @@ def export_csv(directory: Path, output: Path, columns: list[str] | None = None,
                     first_row = row
                     bucket_index = index
                     sums, counts, quality = {}, {}, 0
+                    warnings = {}
+                for key in warning_columns:
+                    value = row.get(key, "")
+                    if value != "":
+                        warnings[key] = warnings.get(key, 0) | int(value)
                 for key in averaged_columns:
                     value = row.get(key, "")
                     if value != "":
@@ -445,7 +467,7 @@ def export_csv(directory: Path, output: Path, columns: list[str] | None = None,
     result = {"source_run": str(directory), "output": str(output), "rows": rows_written,
               "columns": selected, "start_s": start_s, "end_s": end_s,
               "averaging_hz": average_hz, "skipped_unanchored_rows": skipped_unanchored,
-              "averaging_method": "arithmetic mean per device-time bucket; quality flags OR; first identity/state" if average_hz else None,
+              "averaging_method": "arithmetic mean per device-time bucket; quality and load warning flags OR; first identity/state" if average_hz else None,
               "exported_utc": utc_now()}
     atomic_json(output.with_suffix(output.suffix + ".metadata.json"), result)
     return result

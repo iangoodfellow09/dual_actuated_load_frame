@@ -32,7 +32,7 @@ def test_warning_before_configuration_and_holding(raw_core):
     enable(c)
     assert c.device.status['enabled'] and c.device.status['state'] == 'IDLE'
     assert c.device.status['position1_steps'] == c.device.status['position2_steps'] == 0
-    assert c.calibrations == [None, None] and c.device.status['calibration_mask'] == 0
+    assert all(cal and cal.source == 'nominal' and not cal.ready for cal in c.calibrations) and c.device.status['calibration_mask'] == 0
 
 
 def test_variable_full_steps_both_axes_and_all_speed_presets(raw_core):

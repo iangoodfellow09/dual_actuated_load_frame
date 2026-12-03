@@ -33,7 +33,7 @@ def test_exact_twenty_steps_both_axes_and_firmware_bounds(raw_core):
     c = raw_core
     c.command({'action': 'unloaded_mode', 'enabled': True, 'unloaded_clear': True, 'step_count': 20})
     assert not c.device.status['enabled']
-    assert c.calibrations == [None, None] and c.device.status['calibration_mask'] == 0
+    assert all(cal and cal.source == 'nominal' and not cal.ready for cal in c.calibrations) and c.device.status['calibration_mask'] == 0
     for axis in (1, 2):
         result = c.command({'action': 'unloaded_step', 'axis': axis, 'direction': 1})
         assert result['after_steps'][axis - 1] == 20
@@ -49,7 +49,7 @@ def test_exact_twenty_steps_both_axes_and_firmware_bounds(raw_core):
         c.command({'action': 'start'})
     c.command({'action': 'unloaded_mode', 'enabled': False})
     assert not c.device.status['enabled'] and c.device.status['reference_mask'] == 0
-    assert c.calibrations == [None, None] and c._mechanics_need_reapply
+    assert all(cal and cal.source == 'nominal' and not cal.ready for cal in c.calibrations) and c._mechanics_need_reapply
 
 
 def test_unloaded_check_requires_explicit_clearance_and_bounded_count(raw_core):

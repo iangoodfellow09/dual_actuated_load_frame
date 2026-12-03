@@ -239,7 +239,7 @@ function renderUnloadedCheck() {
   document.querySelectorAll('.distance-controls').forEach(element => { element.hidden = stepsView; });
   document.querySelectorAll('.motor-step-controls').forEach(element => { element.hidden = !stepsView; });
   document.querySelectorAll('.position-card').forEach(element => element.classList.toggle('motor-step-mode', stepsView));
-  $('position-loads').hidden = stepsView;
+  $('position-loads').hidden = false;
   $('zero-both').hidden = stepsView;
   if (stepsView) $('position-readiness').hidden = true;
   $('unloaded-banner').hidden = !active;
@@ -547,7 +547,7 @@ function renderCalibration() {
   text('cal-live-voltage', `${format(latest[`cell${channel}_voltage_V`], 4)} V`);
   text('cal-live-force', `${format(latest[`cell${channel}_force_N`], 3)} N`);
   $('sim-cal-controls').hidden = !machine?.connection?.simulated;
-  text('cal-active', active?.calibration_id ? `${active.simulated ? 'Simulation · ' : ''}Active ID ${active.calibration_id.slice(0, 12)}` : 'No active verified calibration');
+  text('cal-active', active?.source === 'nominal' ? 'Nominal preset · not independently verified' : active?.calibration_id ? `${active.simulated ? 'Simulation · ' : ''}Active ID ${active.calibration_id.slice(0, 12)}` : 'No active verified calibration');
   text('cal-working-state', draft ? 'Editing a draft. Live force and tests keep using the active calibration until Save & activate.' : 'Showing the active calibration. Begin a new draft or correct a copy to make changes.');
   const tableKey = JSON.stringify({channel, points, slope: cal?.slope_N_per_V, intercept: cal?.intercept_N, draft: !!draft, busy, capture: !!machine?.capture?.active});
   if (tableKey !== calibrationTableKey) {
@@ -576,7 +576,9 @@ function renderCalibration() {
   const stable = machine?.stability?.[channel - 1];
   text('cal-stability', stable ? `${stable.stable ? '✓ Stable reading' : 'Allow the load to settle'} · standard deviation ${format(stable.std_voltage_V, 5)} V · ${stable.count || 0} recent readings` : 'Waiting for a fresh voltage window.');
   $('cal-stability').classList.toggle('stable', !!stable?.stable);
-  if (cal?.slope_N_per_V != null) {
+  if (cal?.source === 'nominal') {
+    text('cal-fit-summary', 'Nominal conversion: force (lbf) = 120 × (voltage − 2.5). Negative = tension; positive = compression. No weights have been captured or independently verified for this preset.');
+  } else if (cal?.slope_N_per_V != null) {
     text('cal-fit-summary', `Force = ${format(cal.slope_N_per_V, 6)} × voltage ${cal.intercept_N < 0 ? '−' : '+'} ${format(Math.abs(cal.intercept_N), 6)} N. Maximum fit error: ${format(cal.maximum_residual_N, 4)} N. ${cal.verification?.passed ? 'Independent check passed.' : 'Independent check required before saving.'}`);
   } else text('cal-fit-summary', 'Capture zero and several known loads, then calculate and independently verify the conversion.');
   $('cal-save').disabled = !draft?.ready || !!capture?.active || busy;
@@ -651,6 +653,29 @@ function pointAction(channel, index, operation) {
   });
   $('cal-point-accept').addEventListener('click', apply); $('cal-point-cancel').addEventListener('click', finish); dialog.addEventListener('cancel', cancel); dialog.showModal();
 }
+function renderLoadWarnings(value) {
+  const connected = !!value.connection?.connected, monitor = value.load_warnings || {}, cells = monitor.cells || [];
+  const problems = cells.filter(cell => cell.status !== 'normal');
+  const overload = cells.some(cell => cell.status === 'overload' || cell.status === 'saturated');
+  $('load-warning').hidden = !connected || !problems.length;
+  $('load-warning').classList.toggle('overload', overload);
+  text('load-warning', problems.map(cell => {
+    const label = `Load cell ${cell.channel}`;
+    if (cell.status === 'overload') return `${label}: ${format(cell.force_lbf, 1)} lbf ${cell.direction} · OVER 200 lbf${cell.nominal ? ' (nominal)' : ''}`;
+    if (cell.status === 'saturated') return `${label}: voltage at ADC limit · load magnitude unavailable; check load and conditioner`;
+    return `${label}: fresh valid force unavailable · 200 lbf warning cannot be evaluated`;
+  }).join(' | ') + (overload ? '. Warning uses force before tare. Force stop limits are configured separately.' : ''));
+  $('load-monitor-summary').hidden = !connected;
+  text('load-monitor-summary', cells.map(cell => `Cell ${cell.channel}: ${format(cell.force_lbf, 1)} lbf${cell.force_lbf == null ? '' : ` ${cell.direction}`}${cell.nominal ? ' · nominal / unverified' : ''}`).join(' | ') + ' · before tare · warning above ±200 lbf');
+  const table = $('nominal-reference-rows');
+  if (!table.children.length) {
+    for (const point of value.load_cell_defaults?.reference_table || []) {
+      const row = document.createElement('tr');
+      [format(point.conditioned_voltage_V, 2), format(point.force_lbf, 0), format(point.force_N, 2), point.force_lbf < 0 ? 'Tension' : point.force_lbf > 0 ? 'Compression' : 'Zero'].forEach(value => { const td = document.createElement('td'); td.textContent = value; row.append(td); });
+      table.append(row);
+    }
+  }
+}
 function updateState(value) {
   uiAvailable = true;
   machine = value;
@@ -659,6 +684,7 @@ function updateState(value) {
   const machineState = typeof status === 'string' ? status : status.state || status.name || 'Disconnected';
   const phase = machineState === 'MANUAL' ? 'Manual positioning' : !value.phase || /^(Connected\/Disarmed|Disconnected)$/.test(value.phase) ? machineState : value.phase;
   const connected = !!connection.connected, simulated = !!connection.simulated;
+  renderLoadWarnings(value);
   if (connected && $('device-mode').value !== (simulated ? 'simulation' : 'serial')) $('device-mode').value = simulated ? 'simulation' : 'serial';
   $('connection-pill').classList.toggle('connected', connected); $('connection-pill').classList.toggle('simulated', connected && simulated);
   text('connection-label', connected ? simulated ? 'SIMULATION · virtual frame' : `Arduino Mega · ${connection.port || 'connected'}` : 'Frame disconnected');
@@ -672,6 +698,9 @@ function updateState(value) {
     text(`position-force-${i}`, `${format(latest[`cell${i}_net_force_N`], 3)} N`);
     text(`live-force-${i}`, `${format(latest[`cell${i}_net_force_N`], 3)} N`);
     text(`live-voltage-${i}`, `${format(latest[`cell${i}_voltage_V`], 4)} V`);
+    const lbf = latest[`cell${i}_net_force_lbf`], nominal = value.calibrations?.[i - 1]?.source === 'nominal';
+    const description = `${format(lbf, 2)} lbf · ${lbf == null ? 'unavailable' : lbf < 0 ? 'tension' : lbf > 0 ? 'compression' : 'zero'}${nominal ? ' · nominal' : ''}`;
+    text(`position-force-lbf-${i}`, description); text(`live-force-lbf-${i}`, description);
   }
   const contactNames = ['Emergency-stop circuit · D22', 'Actuator 1 minimum limit · D23', 'Actuator 1 maximum limit · D24', 'Actuator 2 minimum limit · D25', 'Actuator 2 maximum limit · D26'];
   const limitsNO = (value.capabilities?.limit_contact_type || connection.capabilities?.limit_contact_type) === 'normally_open';
@@ -759,12 +788,16 @@ async function pollState() {
   try { await request('state', null, 2000); }
   catch (error) {
     uiAvailable = false;
+    text('load-monitor-summary', 'Load readings unavailable · application connection lost');
+    $('load-warning').hidden = false; $('load-warning').classList.remove('overload');
+    text('load-warning', 'Load monitoring unavailable · application connection lost. The 200 lbf warning cannot be evaluated.');
     text('connection-label', 'Application connection lost'); $('connection-pill').classList.remove('connected');
     stopAllJogs(); connectionControls(); renderManualReadiness(); renderDraftStatus(); renderCalibration();
     document.querySelectorAll('.zero-axis,#zero-both,#save-mechanics,#set-reference,.tare-cell,#reset-fault').forEach(button => disabled(button, true));
     for (const i of [1, 2]) {
       text(`position-${i}`, '—'); text(`position-reference-${i}`, 'Position unavailable · application connection lost.');
       text(`position-force-${i}`, '— N'); text(`live-force-${i}`, '— N'); text(`live-voltage-${i}`, '— V');
+      text(`position-force-lbf-${i}`, '— lbf · unavailable'); text(`live-force-lbf-${i}`, '— lbf · unavailable');
     }
     text('cal-live-voltage', '— V'); text('cal-live-force', '— N');
     text('machine-state', 'State unknown');
@@ -900,7 +933,7 @@ $('close-stop-dialog').addEventListener('click', () => $('stop-dialog').close())
 
 function referenceLoad() {
   const value = number('cal-load', 'Reference load'), unit = $('cal-unit').value;
-  return unit === 'N' ? {force_N: value} : {mass_kg: value * (unit === 'g' ? .001 : 1)};
+  return unit === 'lbf' ? {force_N: value * 4.4482216152605} : unit === 'N' ? {force_N: value} : {mass_kg: value * (unit === 'g' ? .001 : 1)};
 }
 $('cal-channel').addEventListener('change', () => {
   recapturePoint = null; $('cal-new-point').hidden = true;

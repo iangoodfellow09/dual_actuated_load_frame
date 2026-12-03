@@ -26,6 +26,7 @@ from .models import AxisConfig, Recipe, axis_index, finite
 from .manual import ManualControl
 from .protocol import EventCode, MachineState, Opcode, Sample
 from .recording import RunLogger, export_csv, sample_values
+from .loadcell_defaults import nominal_calibration, profile_spec, WARNING_LBF
 
 UI_HEALTH_TIMEOUT_S = 5.0
 
@@ -51,6 +52,7 @@ class Coordinator:
         self.tares_N = [0.0, 0.0]
         self.zeros_steps = [0, 0]
         self.latest: dict[str, Any] | None = None
+        self._warning_states: tuple | None = None
         self.plot: deque[dict[str, Any]] = deque(maxlen=1200)
         self.events: deque[dict[str, Any]] = deque(maxlen=100)
         self.logger: RunLogger | None = None
@@ -408,6 +410,15 @@ class Coordinator:
                        "elapsed_s": (sample.device_time_us - start) / 1e6 if start is not None else sample.device_time_us / 1e6,
                        "run_token": sample.run_id, "host_rx_utc": host_rx_utc or utc_now(),
                        "simulated": device.simulated, **values}
+        warning_states = tuple(values[f"cell{channel}_over_200lbf"] for channel in (1, 2))
+        if warning_states != self._warning_states:
+            for channel, state in enumerate(warning_states, 1):
+                previous = self._warning_states[channel - 1] if self._warning_states else None
+                if state == 1 or previous == 1:
+                    self._event("load_warning", {"channel": channel, "over_200lbf": state,
+                                "force_lbf_before_tare": values[f"cell{channel}_force_lbf"],
+                                "threshold_lbf": WARNING_LBF}, sample.device_time_us)
+            self._warning_states = warning_states
         # Every scan reaches the logger; the display has a bounded rolling history only.
         self.plot.append(dict(self.latest))
         if self.logger and not self.logger.closed and self._active_token is not None:
@@ -542,6 +553,26 @@ class Coordinator:
         if logger and not logger.finalized:
             logger.finish(reason, complete=False)
             self.last_run = logger.summary()
+
+    def _load_warnings(self) -> dict[str, Any]:
+        """Report untared loads and explicitly identify stale or saturated readings."""
+        fresh = bool(self.device and self.device.connected and self.latest
+                     and time.monotonic() - self._last_sample_at <= 0.5)
+        cells = []
+        for channel in (1, 2):
+            latest = self.latest or {}
+            force = latest.get(f"cell{channel}_force_lbf") if fresh else None
+            flags = int(latest.get("quality_flags", 0))
+            saturated = fresh and bool(flags & (4 if channel == 1 else 8))
+            cells.append({"channel": channel, "force_lbf": force,
+                          "direction": "compression" if force is not None and force > 0 else
+                                       "tension" if force is not None and force < 0 else "zero",
+                          "status": "saturated" if saturated else "unavailable" if force is None else
+                                    "overload" if latest.get(f"cell{channel}_over_200lbf") else "normal",
+                          "nominal": bool(self.calibrations[channel - 1] and
+                                          self.calibrations[channel - 1].source == "nominal")})
+        return {"threshold_lbf": WARNING_LBF, "basis": "absolute force before tare",
+                "fresh": fresh, "cells": cells}
 
     def _calibration_ui(self, channel: int, draft: bool = False) -> dict[str, Any] | None:
         """Return a small stable wizard schema with fit and per-point aliases."""
@@ -714,6 +745,7 @@ class Coordinator:
                     "mechanical_setup_required": self._mechanics_need_reapply,
                     "manual_steps": self.manual_control.snapshot(),
                     "zeros_steps": list(self.zeros_steps), "tares_N": list(self.tares_N),
+                    "load_cell_defaults": profile_spec(), "load_warnings": self._load_warnings(),
                     "calibrations": [self._calibration_ui(1), self._calibration_ui(2)],
                     "calibration_drafts": [self._calibration_ui(1, True), self._calibration_ui(2, True)],
                     "stability": [self._stability(1), self._stability(2)], "capture": dict(self.capture),
@@ -974,6 +1006,7 @@ class Coordinator:
                 self._generation += 1
                 generation = self._generation
                 self.latest = None
+                self._warning_states = None
                 self.plot.clear()
                 self._last_sample_at = 0.0
                 self._last_any_sequence = None
@@ -984,7 +1017,10 @@ class Coordinator:
                 callback = lambda kind, value: self._callback(kind, value, generation)
                 candidate = SimulatedDevice(callback) if mode == "simulation" else SerialDevice(str(request["port"]), callback)
                 self.device = candidate
-                self.calibrations = [demo_calibration(1), demo_calibration(2)] if candidate.simulated else [None, None]
+                self.calibrations = ([demo_calibration(1), demo_calibration(2)] if candidate.simulated else
+                                     [nominal_calibration(channel, candidate.capabilities.get("adc_reference_V", 5.0),
+                                                          candidate.capabilities.get("adc_bits", 10))
+                                      for channel in (1, 2)])
                 active = self.state_dir / "active_calibrations.json"
                 if active.exists():
                     try:
@@ -1142,7 +1178,9 @@ class Coordinator:
                 device.command(Opcode.SET_ACQ, self.recipe.rate_hz, reference)
                 device.command(Opcode.CAPS)
                 device.command(Opcode.GET_STATE)
-                self.calibrations = [None, None]
+                self.calibrations = ([None, None] if device.simulated else
+                                     [nominal_calibration(channel, reference, device.capabilities.get("adc_bits", 10))
+                                      for channel in (1, 2)])
                 self.calibration_drafts = [None, None]
                 self.tares_N = [0, 0]
                 self._stable_raw = [deque(maxlen=100), deque(maxlen=100)]
@@ -1197,20 +1235,24 @@ class Coordinator:
                     if not device.status.get("acq_active"):
                         device.command(Opcode.ACQ_START)
                         self._wait_fresh_samples(device)
+                    if time.monotonic() - self._last_sample_at > 0.5:
+                        raise ValidationError("A fresh valid force reading is required before tare")
                     offsets = {}
                     for channel in (1, 2):
                         if axis not in (0, channel):
                             continue
                         value = self.latest.get(f"cell{channel}_force_N") if self.latest else None
                         if value is None:
-                            raise ValidationError("A fresh valid calibrated force is required before tare")
+                            raise ValidationError("A fresh valid force reading is required before tare")
                         offsets[channel] = finite(value, "Force tare")
                     for channel, offset in offsets.items():
                         # Send the same explicit tare to both conversions; a separate
                         # device TARE would sample a later ADC scan and could disagree.
                         self.tares_N[channel - 1] = offset
-                        self._upload_calibration(channel)
-                        device.command(Opcode.SET_FORCE_LIMIT, channel, self.recipe.force_min_N[channel - 1], self.recipe.force_max_N[channel - 1])
+                        calibration = self.calibrations[channel - 1]
+                        if calibration and calibration.ready:
+                            self._upload_calibration(channel)
+                            device.command(Opcode.SET_FORCE_LIMIT, channel, self.recipe.force_min_N[channel - 1], self.recipe.force_max_N[channel - 1])
                     self._event("force_tare", {"offsets_N": offsets})
                     return {"tares_N": list(self.tares_N)}
                 checks = self.manual_readiness(axis)

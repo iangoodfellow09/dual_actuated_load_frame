@@ -95,6 +95,8 @@ class Calibration:
     calibration_id: str | None = None
     simulated: bool = False
     audit_log: list[dict[str, Any]] = field(default_factory=list)
+    source: str = "measured"
+    nominal_spec: dict[str, Any] | None = None
 
     def invalidate_fit(self) -> None:
         """Require a fresh fit and independent check after any draft observation changes."""
@@ -143,6 +145,7 @@ class Calibration:
         if any(sign * (b[1] - a[1]) <= 0 for a, b in zip(levels, levels[1:])):
             raise ValidationError("Voltage does not change consistently across distinct applied loads")
         self.slope_N_per_V, self.intercept_N = slope, intercept
+        self.source, self.nominal_spec = "measured", None
         self.maximum_residual_N, self.rms_residual_N = largest, rms
         self.minimum_voltage_V, self.maximum_voltage_V = min(xs), max(xs)
         self.verification = None
@@ -172,7 +175,13 @@ class Calibration:
     @property
     def ready(self) -> bool:
         """Return true only after fitting and independent passing verification."""
-        return self.slope_N_per_V is not None and bool(self.verification and self.verification.get("passed"))
+        return self.source != "nominal" and self.slope_N_per_V is not None and bool(self.verification and self.verification.get("passed"))
+
+    @property
+    def conversion_available(self) -> bool:
+        """Allow nominal display values without granting verified motion readiness."""
+        return self.ready or (self.source == "nominal" and self.nominal_spec is not None
+                              and self.slope_N_per_V is not None and self.intercept_N is not None)
 
     def to_dict(self, include_raw: bool = True) -> dict[str, Any]:
         """Return JSON-safe calibration state; UI polling can omit raw sample arrays."""
@@ -194,6 +203,10 @@ class Calibration:
                 if isinstance(event.get("before"), dict):
                     summary["before"] = {key: copy.deepcopy(value) for key, value in event["before"].items() if key != "raw_samples"}
                 result["audit_log"].append(summary)
+        # Keep existing measured calibration serialization and content IDs stable.
+        if self.source == "measured" and self.nominal_spec is None:
+            result.pop("source", None)
+            result.pop("nominal_spec", None)
         result["ready"] = self.ready
         return result
 

@@ -43,3 +43,11 @@
 @media(max-width:560px){.manual-speed-options{grid-template-columns:repeat(4,minmax(0,1fr))}.manual-speed{font-size:11px}}
 
 .manual-driver-settings{flex-basis:100%;font-size:12px;color:var(--muted)}.manual-driver-settings summary{cursor:pointer;font-weight:600;padding:4px 0}.manual-profile-fields{display:grid;grid-template-columns:2fr 1fr;gap:14px;margin-top:12px}.manual-profile-fields label{margin:0}.manual-profile-fields select,.manual-profile-fields input{margin-top:6px}.manual-driver-settings p{margin:9px 0 3px;line-height:1.6}@media(max-width:650px){.manual-profile-fields{grid-template-columns:1fr}}
+
+.load-warning { padding: 12px 28px; border-bottom: 1px solid #d99a37; background: #fff3d9; color: #754800; font-weight: 650; }
+.load-warning.overload { background: #fff0ec; border-color: #d24c35; color: #9a281d; }
+.load-monitor-summary { padding: 8px 28px; background: #edf3f7; color: #324f65; font-size: 13px; border-bottom: 1px solid #d6e1e9; }
+.nominal-profile { margin-bottom: 20px; }
+.nominal-profile p { margin: 10px 0; line-height: 1.55; }
+.nominal-profile summary { cursor: pointer; color: #176b91; padding: 8px 0; }
+.load-row small { color: #527087; }
