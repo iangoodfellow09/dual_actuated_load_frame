@@ -23,6 +23,8 @@ class MessageType(IntEnum):
     DATA = 4
     EVENT = 5
     STATUS = 6
+    DATA_BATCH = 7
+    DATA_DELTA = 8
 
 
 class Quality(IntFlag):
@@ -57,6 +59,7 @@ class Opcode(IntEnum):
     SET_FORCE_LIMIT = 14
     SET_ACQ = 15
     SET_RECIPE = 16
+    SET_TEST = 17
     ENABLE = 20
     DISABLE = 21
     MOVE = 22
@@ -108,6 +111,7 @@ COMMAND_STRUCTS = {
     Opcode.SET_FORCE_LIMIT: struct.Struct("<Bff"),
     Opcode.SET_ACQ: struct.Struct("<Hf"),
     Opcode.SET_RECIPE: struct.Struct("<IBffffffff"),
+    Opcode.SET_TEST: struct.Struct("<IBB" + "ffffffffffffb" * 2),
     Opcode.MOVE: struct.Struct("<Bff"),
     Opcode.JOG: struct.Struct("<BbfH"),
     Opcode.JOG_STOP: struct.Struct("<B"),
@@ -147,7 +151,9 @@ def decode_capabilities(payload: bytes) -> dict:
     result["emergency_stop_monitored"] = not bool(result["feature_flags"] & 0x100)
     result["emergency_stop_contact_type"] = "normally_closed" if result["emergency_stop_monitored"] else "external_power_cutoff"
     # Firmware v1 currently advertises a single qualified profile, not an arbitrary range.
-    result["supported_rates_hz"] = [result["maximum_rate_hz"]]
+    result["supported_rates_hz"] = ([rate for rate in (100, 200, 250, 500, 1000) if rate <= result["maximum_rate_hz"]] if result["feature_flags"] & 0x400 else [result["maximum_rate_hz"]])
+    result["test_control_supported"] = bool(result["feature_flags"] & 0x200)
+    result["experimental_rates_hz"] = [rate for rate in result["supported_rates_hz"] if rate > 100]
     return result
 
 
@@ -293,3 +299,32 @@ class Sample:
         if len(payload) != DATA.size:
             raise ValueError("DATA payload must contain 39 bytes")
         return cls(*DATA.unpack(payload))
+
+
+def decode_sample_packet(packet: Packet) -> list[Sample]:
+    """Recover the original scans exactly; reject malformed compressed batches."""
+    payload = packet.payload
+    if packet.kind == MessageType.DATA:
+        return [Sample.from_payload(payload)]
+    if packet.kind == MessageType.DATA_BATCH:
+        if not payload or len(payload) % DATA.size or len(payload) > 4 * DATA.size:
+            raise ValueError("Invalid batched sample length")
+        return [Sample.from_payload(payload[n:n + DATA.size]) for n in range(0, len(payload), DATA.size)]
+    if packet.kind != MessageType.DATA_DELTA or len(payload) < 1 + DATA.size:
+        raise ValueError("Invalid compressed scan packet")
+    count = payload[0]
+    delta = struct.Struct("<HHbbbbBBH")
+    if not 1 <= count <= 12 or len(payload) != 1 + DATA.size + (count - 1) * delta.size:
+        raise ValueError("Invalid compressed scan count or length")
+    scans = [Sample.from_payload(payload[1:1 + DATA.size])]
+    for offset in range(1 + DATA.size, len(payload), delta.size):
+        raw1, raw2, p1, p2, t1, t2, ticks, state, quality = delta.unpack_from(payload, offset)
+        if not ticks:
+            raise ValueError("Compressed scan time must advance")
+        old = scans[-1]
+        positions = [old.position1_steps + p1, old.position2_steps + p2, old.target1_steps + t1, old.target2_steps + t2]
+        if any(not -2147483648 <= value <= 2147483647 for value in positions):
+            raise ValueError("Compressed scan position overflow")
+        scans.append(Sample(old.run_id, (old.sequence + 1) & 0xFFFFFFFF, old.device_time_us + ticks * 100,
+                            raw1, raw2, *positions, state, quality))
+    return scans

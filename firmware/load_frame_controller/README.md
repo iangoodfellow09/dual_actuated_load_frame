@@ -1,10 +1,22 @@
-# Load frame firmware 0.4.4
+# Load frame firmware 0.5.0
 
 Arduino Mega 2560 firmware for the LabVIEW operator application: independent
 bounded jog/manual moves, explicit-center dual-axis sine trajectories, two-channel
-100 Hz raw voltage acquisition, calibrated local force limits, physical contact
+100–500 Hz raw voltage acquisition, calibrated local force limits, physical contact
 inputs, and device-owned timing/stopping. Position remains an emitted-step
-estimate; this release does not implement closed-loop force regulation.
+estimate. Firmware 0.5.0 adds specimen-zero displacement cycles, smooth one-time
+moves, and bounded proportional-velocity force cycling. Local feedback is 100 Hz
+with a 20 Hz one-pole filter, independent of DAQ rate. Force stops check raw
+before-tare loads. Force polarity, measured mechanics, both coordinate origins,
+travel windows and gains need commissioning before physical tests. A 2-second
+tracking-error timeout and bounded travel prevent indefinite target chasing.
+
+Serial transport is 115200 baud. Rate profiles are 100, 200, 250 and
+500 scans/s per channel; the higher profiles are experimental until tested on
+the actual frame with motion and full CSV recording. ADC remains 10-bit with
+A0/A1 converted sequentially. There is no automatic homing search or encoder
+feedback. Native tests and a successful Mega build do not qualify physical
+force tracking, travel accuracy, higher DAQ rates or endurance.
 
 - [Serial protocol contract](../../docs/SERIAL_PROTOCOL_V1.md)
 - [Pin map and commissioning](../../docs/HARDWARE_WIRING.md)

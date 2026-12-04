@@ -55,12 +55,16 @@ def test_coordinator_warns_on_absolute_load_and_does_not_certify_nominal(coordin
     c = coordinator
     c._stop_acquisition_and_drain(c.device)
     # Feed deterministic scans directly, with acquisition logically active.
-    c.device.status['acq_active'] = True
+    c.device._stop.set()
+    c.device._thread.join(timeout=1)
+    c.device._acq = True
+    c.device._update_status()
     c.calibrations = [nominal_calibration(1), nominal_calibration(2)]
-    c._sample(scan())
+    for sequence in range(1, 101):
+        c._sample(scan(sequence))
     assert [cell['status'] for cell in c.state(False)['load_warnings']['cells']] == ['overload', 'overload']
     c.command({'action': 'tare', 'channel': 1})
-    c._sample(scan(2))
+    c._sample(scan(101))
     assert c.latest['cell1_net_force_lbf'] == 0
     assert c.latest['cell1_over_200lbf'] == 1
     assert any(not check['ready'] for check in c.readiness() if check['code'] == 'calibration')
@@ -68,7 +72,7 @@ def test_coordinator_warns_on_absolute_load_and_does_not_certify_nominal(coordin
     assert len([event for event in c.events if event['event'] == 'load_warning']) == 2
     c._last_sample_at = time.monotonic() - 1
     assert all(cell['status'] == 'unavailable' for cell in c.state(False)['load_warnings']['cells'])
-    c._sample(scan(3, raw1=1023, quality=7))
+    c._sample(scan(102, raw1=1023, quality=7))
     assert c.state(False)['load_warnings']['cells'][0]['status'] == 'saturated'
 
 

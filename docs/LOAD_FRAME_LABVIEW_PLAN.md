@@ -4,6 +4,163 @@ Prepared 2026-11-18. Reviewed firmware: `54d28f0`, version 0.3.0, on
 `feature/step-position-tracking`. This is an implementation plan; firmware behavior
 and LabVIEW functionality described as proposed below are not implemented yet.
 
+## Implementation update — 2026-12-04
+
+Firmware 0.5.0 and the GUI now implement independent observed direction/scale,
+operator-confirmed fully retracted machine zeros, per-specimen contact zeros,
+zero-to-endpoint cyclic displacement, smooth one-time displacement then hold,
+and bounded local force cycling. References remain session observations;
+automatic homing and encoder feedback are not implemented. Load control needs
+physical polarity/gain/noise and coupled-specimen qualification. New acquisition
+profiles are 100/200/250/500 Hz per channel with 115200-baud transport;
+higher profiles are experimental pending actual-frame tests. See the current
+[operator guide](OPERATOR_GUIDE.md) and [wire contract](SERIAL_PROTOCOL_V1.md).
+The December 3 review below records the prior implementation and requirements.
+
+## Startup and test strategy review — 2026-12-03
+
+This review describes the current 0.4.4 controller and integrated GUI. The
+November 18 implementation inventory below is a historical snapshot. The
+reference workflow in this section is a requested design, not a claim that
+automatic homing or load control has already been implemented or physically
+verified.
+
+### Findings in the running application
+
+- The current `ZERO` command changes a display offset. It does not establish
+  a fully retracted mechanical origin or confirm actual direction.
+- `REFERENCE` can assign a known physical coordinate, but the GUI does not
+  enforce retracted-zero and specimen-zero as two separate verified stages.
+- `Coordinator._start_run` approaches `AxisRecipe.position(0)` before starting
+  the waveform. That can differ from the specimen-contact position.
+- The released controller generates position trajectories with emitted-step
+  estimates and local force-stop limits. It has no encoder feedback, homing
+  search routine, load-target ramp controller, or continuous load regulator.
+- Driver polarity is configurable. A successful serial acknowledgment or
+  increasing step counter does not establish physical extension/retraction.
+- The last confirmed travel switches were not installed. Open NO inputs mean
+  “not triggered”; they do not prove that switches exist.
+- The physical E-stop cuts actuator power externally. Its operation is not
+  reported to Arduino; the GUI cannot automatically detect every loss of
+  actuator power or possible loss of position.
+- Force visualization now uses a labeled 25 Hz filter, static calibration uses
+  100 ms block averaging, and run files retain raw and filtered measurements.
+  Direction verification and initial mechanical references are still separate
+  work. Current saved steps/mm values are not evidence of measured travel.
+
+### Coordinate definitions
+
+| Coordinate or setting | Definition | Established by |
+| --- | --- | --- |
+| Actuator 1 machine zero | Actuator 1 physically fully retracted; machine coordinate 0 | Independent observed reference confirmation |
+| Actuator 2 machine zero | Actuator 2 physically fully retracted; machine coordinate 0 | Independent observed reference confirmation |
+| Positive machine direction | Physical extension from that actuator's retracted origin | Observed direction check; correct DIR inversion if necessary |
+| Up/down | Vertical movement of that actuator's specimen attachment | Operator confirms installed orientation separately for each axis |
+| Actuator 1 test zero | Its specimen attachment/contact position for this test | Operator confirms contact and sets test zero |
+| Actuator 2 test zero | Its own specimen attachment/contact position for this test | Independent contact and test-zero confirmation |
+| Force zero/tare | Measurement offset, separate from either distance origin | Explicit force-tare action; raw before-tare limits remain active |
+| Signed force | Negative tension; positive compression | Independently verified signed load-cell calibration |
+
+For each axis, estimated machine position is emitted steps divided by measured
+STEP pulses/mm, relative to its retracted reference. Estimated test displacement
+is machine position minus its own specimen-contact machine position. Both
+positions, both zero events, calibration identities, and the orientation mapping
+belong in run metadata and CSV. Test zero must never change machine travel
+limits or make an unreferenced actuator appear referenced. Up/down must not be
+used as a substitute for tension/compression.
+
+### Required operator sequence
+
+1. **Power on / connect:** drives remain disarmed and position starts unknown.
+   Show the reference checklist. Do not start retracting on power application.
+2. **Verify direction while unloaded and clear:** one axis at a time, use a
+   small, slow, bounded pulse check with room in both directions. The operator
+   reports actual in/out motion, then confirms whether extension moves its
+   attachment up or down. Check the corrected mapping before accepting it.
+   Record the observation; software counters alone cannot pass this check.
+3. **Verify travel scale and stroke:** measure movement for a known pulse count
+   at the actual driver resolution. Set each axis's pulses/mm and usable stroke.
+   Treat 0.1 mm as a requested command increment until actual resolution,
+   repeatability, backlash, and missed-step behavior have been measured.
+4. **Establish retracted machine zeros:** with the specimen released, guide
+   retraction and confirm each physical origin independently. Until working
+   home/limit inputs are installed and their behavior verified, this is a
+   manual positioning and confirmation process. Sending an assumed stroke's
+   worth of steps is not a homing measurement. A later automatic routine must
+   have a verified direction, bounded search distance/time, switch detection,
+   back-off/re-approach behavior, and explicit failure handling.
+5. **Set up the specimen:** move from the known origins to each attachment's
+   contact position. Confirm test zero separately for both actuators. Do not
+   automatically retract attached actuators at Start, Stop, or completion.
+6. **Choose test criterion:** select displacement or load explicitly, along
+   with included axes, direction, target, rate/frequency, synchronization,
+   duration, travel bounds, and stop criteria. Show a physical preview and the
+   expected start position before enabling motion.
+7. **Review and start:** require direction, scale, machine references, specimen
+   zeros, force calibration, acquisition, and output-file checks. Record any
+   controlled approach separately from test data. A test defined to start at
+   specimen zero must not silently approach a different waveform center.
+
+After an external power stop, manual displacement, suspected stall, or uncertain
+motion, require the operator to invalidate/re-establish the affected references.
+With the current unmonitored power-stop wiring, the operator must report the
+event. Homing removes initial-position uncertainty; it does not detect missed
+steps, transmission backlash, or elastic movement during a test. Future direct
+displacement measurement can verify actual actuator travel, and specimen strain
+requires an appropriate specimen measurement rather than just motor rotation.
+
+### Test criteria and outstanding choices
+
+- **Displacement:** request up/down in 0.1 mm increments relative to each
+  actuator's own test zero. Convert through its confirmed orientation mapping
+  and measured pulse scale. Display the attainable pulse-rounded displacement
+  and reject requests outside usable machine travel, speed, or acceleration.
+  The operator must distinguish a one-way move from an oscillation about a
+  center or a cycle between test zero and a signed displacement endpoint.
+- **Load:** request tension/compression, with magnitude no greater than
+  **200 lbf** for the initial operating range. The target must also lie inside
+  independently configured force-stop limits; do not silently raise an existing
+  stop limit to accept a larger target. A selectable upper bound does not prove
+  zero overshoot or qualify a mechanical operating envelope.
+- “Move until the selected load is reached, then stop” and “continuously hold
+  or cycle the requested load” are different modes. The first needs measured
+  force target detection and bounded approach/stop handling; the second needs
+  device-side force feedback, tuning for specimen stiffness, rate/travel bounds,
+  anti-windup, sensor-validity handling, and stability qualification. Neither
+  should be presented as implemented by the current position-only recipe.
+- The requested 10 Hz motion is not yet a qualified 10 Hz force-control
+  capability. Evaluate acquisition/loop bandwidth, filtered-signal phase,
+  actuator acceleration, pulse-rate limits, and specimen dynamics separately.
+
+Before physical checks or dependent implementation, confirm the desired load
+mode; whether displacement means a one-way move or cyclic displacement; each
+axis's up/down orientation; measured travel scale and stroke; installed home
+inputs; and unloaded clearance for the direction probe. No physical movement
+was performed during this review. Keep ongoing weight-calibration work intact.
+
+### Acceptance checks for the revised workflow
+
+- An arbitrary power-on counter cannot pass homing or enable an automatic run.
+- Confirming one actuator's origin never confirms the other actuator's origin.
+- A specimen-zero action changes test displacement without moving the actuator,
+  changing machine zero, or shifting physical travel bounds.
+- Reversed wiring/orientation produces an explicit observation and correction,
+  followed by a confirmation check; no software acknowledgment substitutes for
+  observed travel.
+- A 0.1 mm command is translated to a documented pulse count; absent travel
+  calibration blocks mm-based tests instead of using a draft scale.
+- Requested force above 200 lbf, missing independent force verification, stale
+  or clipped data, and unavailable force-control capability prevent the
+  corresponding load-based test from starting.
+- Stop, failed approach, missing home switch, cancellation, and connection loss
+  leave motion inhibited and report whether position references remain usable.
+- Raw and filtered measurements, machine and test coordinates, criterion,
+  target, direction mapping, references, and termination reason remain
+  traceable for each recorded test.
+
+Engineering references: [AutomationDirect stepper/homing overview](https://library.automationdirect.com/eemsushe/2021/02/Stepper-Motors-white-paper.pdf),
+[Instron load-control gain guidance](https://www.instron.com/wp-content/uploads/2024/07/setting-proportional-gain-for-load-control.pdf).
+
 ## 1. Confirmed requirements and design direction
 
 - Two independent FUTEK load-cell measurement channels, with conditioned **0–5 V**

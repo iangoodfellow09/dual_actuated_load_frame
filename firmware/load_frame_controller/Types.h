@@ -19,11 +19,16 @@ struct AxisRecipe {
     float centerMm, amplitudeMm, frequencyHz, phaseDeg;
     uint64_t frequencyQ32;
     uint32_t initialPhaseQ32;
+    uint64_t startDelayUs;
+    float targetMm, rampS, forceLowN, forceHighN, gain, controlSpeed;
+    float controlMinMm, controlMaxMm, trackingToleranceN;
+    int8_t forcePolarity;
 };
 struct Recipe {
     bool configured;
     uint32_t durationMs;
     uint8_t axisMask;
+    uint8_t mode; // 0 legacy sine, 1 displacement cycle, 2 one-time move, 3 force cycle.
     AxisRecipe axes[2];
 };
 /** ISR-facing motion state; main-thread access must be atomic. */
@@ -42,6 +47,7 @@ struct DeviceEvent {
     uint8_t state;
     uint16_t reason;
     uint32_t scheduled, acquired, overruns;
+    float startForceN[2];
 };
 /** One two-channel scan with motion snapshot captured at scan trigger. */
 struct RawScan {

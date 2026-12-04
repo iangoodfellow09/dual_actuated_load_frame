@@ -6,6 +6,9 @@ a physical serial port or operate real motors.
 
 from pathlib import Path
 import json
+import csv
+from loadframe.device import SerialDevice
+from loadframe.errors import DeviceError
 import os
 import pty
 import shutil
@@ -85,6 +88,34 @@ def wait_finished(coordinator, timeout=8):
             return
         time.sleep(0.02)
     pytest.fail(f"Run did not finalize: {coordinator.state(False)}")
+
+
+def test_serial_port_has_one_owner_and_releases_on_disconnect(serial_core):
+    c=serial_core;port=c.device.port
+    with pytest.raises(DeviceError,match='busy'):
+        SerialDevice(port,lambda *_:None)
+    assert c.device.connected
+    c.command({'action':'disconnect'})
+    c.command({'action':'connect','mode':'serial','port':port})
+    assert c.device.connected and not c.device.status['enabled']
+
+
+@pytest.mark.parametrize('rate',[200,250,500])
+def test_full_rate_recording_over_actual_core_wire(serial_core,rate):
+    """Use the real firmware Core/codec and CSV writer; the motion is virtual only."""
+    c=serial_core
+    c.command({'action':'configure','recipe':{'duration_s':1,'rate_hz':rate,'sync_mode':'in_phase',
+        'axes':[{'amplitude_mm':.01,'frequency_hz':.2}]*2}})
+    c.command({'action':'start','specimen':f'PTY {rate} Hz'})
+    wait_finished(c)
+    assert c.phase=='Complete',c.error
+    assert c.logger.manifest['sequence_gap_count']==0
+    with (c.logger.directory/'samples_0001.csv').open() as source:
+        rows=list(csv.DictReader(source))
+    assert rate*.95<=len(rows)<=rate*1.3
+    times=[int(row['device_time_us']) for row in rows]
+    assert set(b-a for a,b in zip(times,times[1:]))=={1000000//rate}
+    assert all(row['cell1_adc_raw']=='512' for row in rows)
 
 
 def test_explicit_center_approach_and_repeated_runs(serial_core):

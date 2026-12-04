@@ -8,7 +8,6 @@
 
 namespace loadframe {
 static RawScan scans[ADC_BUFFER_SCANS];
-static RawScan inFlight;
 static volatile uint8_t readIndex = 0, writeIndex = 0, queueCount = 0;
 static volatile bool capturing = false, conversionBusy = false;
 static volatile uint8_t conversionChannel = 0;
@@ -35,7 +34,7 @@ void serviceAcquisition() {
             conversionBusy = false;
             capturing = true;
             TCNT5 = 0;
-            OCR5A = F_CPU / 64UL / SAMPLE_RATE_HZ - 1;
+            OCR5A = F_CPU / 64UL / controllerCore.sampleRate() - 1;
             TIFR5 = _BV(OCF5A);
             TCCR5B = _BV(WGM52) | _BV(CS51) | _BV(CS50);
             TIMSK5 = _BV(OCIE5A);
@@ -100,16 +99,14 @@ void acquisitionTimerInterrupt() {
         TCCR5B = 0;
         return;
     }
+    // Reserve the producer slot until both conversions complete. Populate it
+    // directly: copying an entire scan inside the ADC ISR can starve UART RX.
+    RawScan &inFlight = scans[writeIndex];
     inFlight.sequence = scheduledCount;
     inFlight.timeUs = deviceTimeUsFromISR();
     inFlight.runId = controllerCore.runId();
     inFlight.state = controllerCore.state();
-    MotionSnapshot motion;
-    controllerCore.snapshot(motion);
-    for (uint8_t index = 0; index < 2; ++index) {
-        inFlight.position[index] = motion.position[index];
-        inFlight.target[index] = motion.target[index];
-    }
+    controllerCore.snapshotScanMotion(inFlight);
     conversionChannel = 0;
     conversionBusy = true;
     ADMUX = _BV(REFS0) | LOAD_CELL_PINS[0];
@@ -119,7 +116,7 @@ void acquisitionTimerInterrupt() {
 /** Complete A0 then start A1; publish only complete two-channel records. */
 void acquisitionAdcInterrupt() {
     if (!conversionBusy) return;
-    inFlight.raw[conversionChannel] = ADC;
+    scans[writeIndex].raw[conversionChannel] = ADC;
     if (conversionChannel == 0) {
         conversionChannel = 1;
         ADMUX = _BV(REFS0) | LOAD_CELL_PINS[1];
@@ -127,7 +124,6 @@ void acquisitionAdcInterrupt() {
         return;
     }
     if (queueCount < ADC_BUFFER_SCANS) {
-        scans[writeIndex] = inFlight;
         writeIndex = (writeIndex + 1) % ADC_BUFFER_SCANS;
         ++queueCount;
         ++acquiredCount;

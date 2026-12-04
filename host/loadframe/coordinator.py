@@ -27,6 +27,8 @@ from .manual import ManualControl
 from .protocol import EventCode, MachineState, Opcode, Sample
 from .recording import RunLogger, export_csv, sample_values
 from .loadcell_defaults import nominal_calibration, profile_spec, WARNING_LBF
+from .filtering import MeasurementFilter, calibration_window, filter_spec
+from .test_setup import TestSetup
 
 UI_HEALTH_TIMEOUT_S = 5.0
 
@@ -48,13 +50,16 @@ class Coordinator:
         self.recipe = Recipe()
         self.calibrations: list[Calibration | None] = [None, None]
         self.calibration_drafts: list[Calibration | None] = [None, None]
-        self._stable_raw: list[deque[int]] = [deque(maxlen=100), deque(maxlen=100)]
+        self._stable_raw: list[deque[int]] = [deque(maxlen=1000), deque(maxlen=1000)]
+        self._stable_times: deque[int] = deque(maxlen=1000)
+        self._stable_sequences: deque[int] = deque(maxlen=1000)
+        self._measurement_filter = MeasurementFilter(self.recipe.rate_hz)
         self.tares_N = [0.0, 0.0]
         self.zeros_steps = [0, 0]
         self.latest: dict[str, Any] | None = None
         self._warning_states: tuple | None = None
-        self.plot: deque[dict[str, Any]] = deque(maxlen=1200)
-        self.events: deque[dict[str, Any]] = deque(maxlen=100)
+        self.plot: deque[dict[str, Any]] = deque(maxlen=12000)
+        self.events: deque[dict[str, Any]] = deque(maxlen=1000)
         self.logger: RunLogger | None = None
         self.last_run: dict[str, Any] | None = None
         self.phase = "Disconnected"
@@ -67,6 +72,7 @@ class Coordinator:
         self._lock = threading.RLock()
         self._operations = threading.Lock()
         self.manual_control = ManualControl(self)
+        self.test_setup = TestSetup(self)
         self._connecting = False
         self._generation = 0
         self._inbox: queue.Queue[tuple[int, str, Any]] = queue.Queue(maxsize=4096)
@@ -86,6 +92,8 @@ class Coordinator:
         self._last_sample_at = 0.0
         self._known_run_dirs: set[Path] = set()
         self._fatal_error: str | None = None
+        self._last_calibration_reset_backup: str | None = None
+        self._adc_reference_record: dict[str, Any] | None = None
         self._restore_settings()
         self._worker = threading.Thread(target=self._process_loop, name="loadframe-acquisition", daemon=True)
         self._supervisor = threading.Thread(target=self._health_loop, name="loadframe-health", daemon=True)
@@ -142,6 +150,46 @@ class Coordinator:
             self._inbox.put_nowait((self._generation if generation is None else generation, kind, value))
         except queue.Full:
             self._fatal_error = "Acquisition processing queue filled; stopping the test"
+
+    @staticmethod
+    def _adc_identity(device: Device) -> str:
+        """Bind a measured supply reference to USB identity instead of a changing ACM name."""
+        if device.simulated:
+            return "simulation"
+        port = str(getattr(device, "port", ""))
+        for item in serial_ports():
+            if Path(item["port"]).resolve() == Path(port).resolve() and item.get("serial_number"):
+                return f"usb:{item.get('vid')}:{item.get('pid')}:{item['serial_number']}"
+        return "port:" + str(Path(port).resolve())
+
+    def _persist_adc_reference(self, device: Device) -> None:
+        path = self.state_dir / "adc-reference.json"
+        try:
+            registry = json.loads(path.read_text()) if path.exists() else {}
+        except (OSError, ValueError):
+            registry = {}
+        if not isinstance(registry, dict):
+            registry = {}
+        record = {"reference_V": device.capabilities.get("adc_reference_V", 5.0),
+                  "measured_utc": utc_now(), "identity": self._adc_identity(device)}
+        registry[record["identity"]] = record
+        atomic_json(path, registry)
+        self._adc_reference_record = record
+
+    def _restore_adc_reference(self, device: Device) -> None:
+        self._adc_reference_record = None
+        path = self.state_dir / "adc-reference.json"
+        if not path.exists():
+            return
+        record = json.loads(path.read_text()).get(self._adc_identity(device))
+        if not record:
+            return
+        reference = finite(record.get("reference_V"), "Saved measured ADC reference", .1, 5.5)
+        if abs(reference - device.capabilities.get("adc_reference_V", 5.0)) > 1e-5:
+            device.command(Opcode.SET_ACQ, self.recipe.rate_hz, reference)
+            device.command(Opcode.CAPS)
+            device.command(Opcode.GET_STATE)
+        self._adc_reference_record = dict(record)
 
     def _require_device(self) -> Device:
         """Return a connected device or a clear operator instruction."""
@@ -322,17 +370,20 @@ class Coordinator:
 
     def _stability(self, channel: int) -> dict[str, Any]:
         """Describe a bounded recent voltage window without claiming a physical sensor check."""
-        raw = list(self._stable_raw[channel - 1])
+        count = self.recipe.rate_hz
+        raw = list(self._stable_raw[channel - 1])[-count:]
         device = self.device
         reference = device.capabilities.get("adc_reference_V", 5) if device else 5
         bits = device.capabilities.get("adc_bits", 10) if device else 10
-        maximum = (1 << bits) - 1
-        std = statistics.stdev(raw) * reference / maximum if len(raw) > 1 else None
-        clipped = bool(raw and (min(raw) == 0 or max(raw) >= maximum))
-        stable = len(raw) >= 50 and not clipped and std is not None and std <= max(.01, reference / maximum * 3)
-        return {"stable": stable, "count": len(raw), "std_voltage_V": std,
-                "voltage_V": statistics.fmean(raw) * reference / maximum if raw else None,
-                "message": "Voltage stable" if stable else "At ADC limit" if clipped else "Allow the load to settle"}
+        result = calibration_window(raw, reference, bits, self.recipe.rate_hz)
+        times = list(self._stable_times)[-count:]
+        fresh = bool(device and device.connected and time.monotonic() - self._last_sample_at <= .5)
+        sequences = list(self._stable_sequences)[-count:]
+        continuous = len(times) == len(raw) and all(0 < b - a <= 5e6 / self.recipe.rate_hz for a, b in zip(times, times[1:])) and all(b == ((a + 1) & 0xFFFFFFFF) for a, b in zip(sequences, sequences[1:]))
+        result["stable"] = result["stable"] and fresh and continuous
+        result.pop("filtered_block_voltages_V")
+        result["message"] = "Stable averaged voltage" if result["stable"] else "At ADC limit" if result["clipped"] else "Allow the load to settle"
+        return result
 
     @staticmethod
     def _fault_details(mask: int) -> list[dict[str, Any]]:
@@ -350,6 +401,8 @@ class Coordinator:
             (512, "Motion timing or internal controller fault", "Stop and inspect machine/controller diagnostics before reset."),
             (1024, "Machine configuration fault", "Check mechanical calibration, travel limits, and physical references."),
             (2048, "Electronic Stop All activated", "Clear the stop in Machine Setup; start a new operation explicitly."),
+            (4096, "Load target not tracked", "Reduce frequency, inspect force response and tune gain at low load; error exceeded tolerance for 2 seconds."),
+            (8192, "Force-control travel exhausted", "Inspect the specimen and force polarity; the controller reached the bounded travel window."),
         ]
         return [{"bit": bit, "name": name, "recovery": recovery} for bit, name, recovery in definitions if mask & bit]
 
@@ -398,9 +451,16 @@ class Coordinator:
         self._last_any_sequence = sample.sequence
         reference = device.capabilities.get("adc_reference_V", 5.0)
         bits = device.capabilities.get("adc_bits", 10)
-        self._stable_raw[0].append(sample.raw1)
-        self._stable_raw[1].append(sample.raw2)
+        self._stable_times.append(sample.device_time_us)
+        self._stable_sequences.append(sample.sequence)
+        for index, raw in enumerate((sample.raw1, sample.raw2)):
+            if not sample.quality & (1 << index) or sample.quality & (4 << index):
+                self._stable_raw[index].clear()
+            else:
+                self._stable_raw[index].append(raw)
         values = sample_values(sample, self.calibrations, self.configs, self.zeros_steps, self.tares_N, reference, bits)
+        values.update(self._test_sample_values(sample))
+        values.update(self._measurement_filter.process(values, sample.device_time_us, sample.sequence, self.calibrations, self.tares_N))
         if self._mechanics_need_reapply:
             for axis in (1, 2):
                 values[f"axis{axis}_position_est_mm"] = None
@@ -423,11 +483,16 @@ class Coordinator:
         self.plot.append(dict(self.latest))
         if self.logger and not self.logger.closed and self._active_token is not None:
             if sample.run_id in (0, self._active_token):
-                self.logger.append(sample, host_rx_utc)
+                self.logger.append(sample, host_rx_utc, values)
                 self._received_run_count += 1
                 self._last_run_sequence = sample.sequence
         if self.capture.get("active"):
             channel = self._capture_request["channel"]
+            previous = self._capture_request.get("last_sequence")
+            self._capture_request["last_sequence"] = sample.sequence
+            if previous is not None and sample.sequence != ((previous + 1) & 0xFFFFFFFF):
+                self.capture.update(active=False, status="error", error="Calibration capture has a scan gap; capture a new continuous window")
+                return
             if not sample.quality & (1 << (channel - 1)):
                 self.capture.update(active=False, status="error", error="Controller reported invalid sensor data")
                 return
@@ -446,6 +511,10 @@ class Coordinator:
             self._last_acq_event = dict(event)
             self._acq_event_counter += 1
         if code == EventCode.RUN_STARTED and self.logger and event["run_token"] == self._active_token:
+            if "start_force_N" in event:
+                for a, value in zip(self.recipe.axes, event["start_force_N"]):
+                    a.force_start_N = value
+                self.logger.manifest["recipe"] = self.recipe.to_dict()
             self.logger.set_start(event["device_time_us"], event["run_token"])
             self.phase = "Running"
         elif code == EventCode.MOTION_STOPPED and self._active_token is not None and event["run_token"] == self._active_token:
@@ -634,7 +703,7 @@ class Coordinator:
         elif not valid:
             sensor_reason, sensor_message = "voltage", "Check sensor voltage and calibrated range"
         elif not calibrated:
-            sensor_reason, sensor_message = "calibration", "Calibrate, independently verify, and save both load cells before force readings are available"
+            sensor_reason, sensor_message = "calibration", "Calibrate, independently verify, and save both load cells for normal motion and tests; nominal readings do not fulfill this check"
         elif not forces_valid:
             sensor_reason, sensor_message = "force_unavailable", "Wait for valid calibrated force readings from both load cells"
         elif not within:
@@ -648,6 +717,7 @@ class Coordinator:
             checks.append({"code": "recipe", "ready": True, "message": "Motion envelope, speed, and acceleration are within limits"})
         except ValidationError as exc:
             checks.append({"code": "recipe", "ready": False, "message": str(exc)})
+        checks.extend(self.test_setup.checks(self.recipe))
         return checks
 
     def manual_readiness(self, axis: int | None = None) -> list[dict[str, Any]]:
@@ -711,7 +781,7 @@ class Coordinator:
             by_code["sensors"]["detail_of"] = "calibration"
         return checks
 
-    def state(self, include_plot: bool = True) -> dict[str, Any]:
+    def state(self, include_plot: bool = True, display_plot: bool = False) -> dict[str, Any]:
         """Return bounded operator state; no full run or raw calibration arrays are returned."""
         with self._lock:
             device = self.device
@@ -732,13 +802,28 @@ class Coordinator:
                            duration_s=self.recipe.duration_s, specimen=self.logger.manifest.get("specimen") if self.logger else None)
             times = [point["device_time_us"] for point in self.plot]
             measured_rate = (len(times) - 1) * 1e6 / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else None
+            points = []
+            if include_plot:
+                points = list(self.plot)
+                if display_plot and points:
+                    cutoff = points[-1]["device_time_us"] - 12_000_000
+                    points = [point for point in points if point["device_time_us"] >= cutoff]
+                    stride = max(1, math.ceil(len(points) / 599))
+                    final = points[-1]; points = points[::stride]
+                    if points[-1] is not final: points.append(final)
+                else:
+                    points = points[-600:]
             return {"connection": {"connected": bool(device and device.connected),
                                    "connecting": self._connecting,
                                    "simulated": bool(device and device.simulated), "port": getattr(device, "port", "Simulation" if device else ""),
                                    "capabilities": dict(device.capabilities) if device else {}},
                     "machine": machine, "phase": self.phase, "error": self.error,
+                    "transport": {"serial_baud": getattr(getattr(device, "serial", None), "baudrate", None),
+                                  "recovered_requests": getattr(device, "query_retries", 0),
+                                  "bad_received_frames": getattr(getattr(device, "decoder", None), "bad_frames", 0)},
                     "fault_details": self._fault_details(int(machine.get("fault_mask", 0))),
                     "recipe": self.recipe.to_dict(), "axes_config": [asdict(config) for config in self.configs],
+                    "test_setup": self.test_setup.snapshot(),
                     "commissioning_draft": copy.deepcopy(self.commissioning_draft),
                     "unloaded_check": {"enabled": self.unloaded_check is not None,
                                        **(copy.deepcopy(self.unloaded_check) if self.unloaded_check else {})},
@@ -746,11 +831,15 @@ class Coordinator:
                     "manual_steps": self.manual_control.snapshot(),
                     "zeros_steps": list(self.zeros_steps), "tares_N": list(self.tares_N),
                     "load_cell_defaults": profile_spec(), "load_warnings": self._load_warnings(),
+                    "filtering": filter_spec(self.recipe.rate_hz),
+                    "calibration_capture_dir": str(self.output_dir / "CalibrationCaptures"),
+                    "calibration_reset_backup": self._last_calibration_reset_backup,
+                    "adc_reference_measurement": self._adc_reference_record,
                     "calibrations": [self._calibration_ui(1), self._calibration_ui(2)],
                     "calibration_drafts": [self._calibration_ui(1, True), self._calibration_ui(2, True)],
                     "stability": [self._stability(1), self._stability(2)], "capture": dict(self.capture),
                     "latest": dict(self.latest) if self.latest else None,
-                    "plot": list(self.plot)[-600:] if include_plot else [], "events": list(self.events)[-20:],
+                    "plot": points, "events": list(self.events)[-20:],
                     "run": run, "measured_rate_hz": measured_rate,
                     "capabilities": dict(device.capabilities) if device else {},
                     "readiness": self.readiness(), "manual_readiness": self.manual_readiness(),
@@ -760,7 +849,8 @@ class Coordinator:
                                    if not (field == "result" and job.get("kind") == "read_run_data")}
                              for key, job in list(self.jobs.items())}, "ui_health_timeout_s": UI_HEALTH_TIMEOUT_S}
 
-    def _upload_calibration(self, channel: int, calibration: Calibration | None = None) -> None:
+    def _upload_calibration(self, channel: int, calibration: Calibration | None = None,
+                            tare_N: float | None = None) -> None:
         """Read back a bounded calibration representation used for local force decisions."""
         device = self._require_device()
         calibration = calibration or self.calibrations[channel - 1]
@@ -774,7 +864,8 @@ class Coordinator:
             raise ValidationError("Calibration ADC/reference settings differ from this controller; recalibrate the measurement chain")
         identity = int(hashlib.sha256(calibration.calibration_id.encode()).hexdigest()[:8], 16) or 1
         device.command(Opcode.SET_CAL, channel, identity, calibration.slope_N_per_V, calibration.intercept_N,
-                       calibration.minimum_voltage_V, calibration.maximum_voltage_V, self.tares_N[channel - 1])
+                       calibration.minimum_voltage_V, calibration.maximum_voltage_V,
+                       self.tares_N[channel - 1] if tare_N is None else tare_N)
         device.command(Opcode.GET_STATE)
         if device.status.get(f"calibration_id{channel}") != identity:
             raise DeviceError("Controller calibration readback does not match the selected sensor calibration")
@@ -786,7 +877,7 @@ class Coordinator:
             raise ValidationError("Wait for the current weight capture to finish")
         channel = axis_index(request.get("channel"))
         calibration = self._draft(channel)
-        duration = finite(request.get("duration_s", 1.0), "Capture duration (s)", 0.1, 30)
+        duration = finite(request.get("duration_s", 2.0), "Capture duration (s)", 0.5, 30)
         gravity = finite(request.get("gravity_m_s2", 9.80665), "Gravity (m/s²)", 9, 10)
         mass = None
         if "force_N" in request:
@@ -827,9 +918,14 @@ class Coordinator:
         calibration = self._draft(channel)
         try:
             point = CalibrationPoint.capture(self._capture_raw, self._capture_times, request["force_N"],
-                                             calibration.reference_V, calibration.adc_bits, request["mass_kg"], request["gravity"])
+                                             calibration.reference_V, calibration.adc_bits, request["mass_kg"], request["gravity"],
+                                             filtered=True, rate_hz=self.recipe.rate_hz)
+            capture_path = self.output_dir / "CalibrationCaptures" / f"{datetime.now():%Y%m%d_%H%M%S}_cell{channel}_{secrets.token_hex(4)}.csv"
+            point.write_capture(capture_path, calibration.reference_V, calibration.adc_bits)
+            self.capture["data_path"] = str(capture_path)
             if request["verification"]:
                 result = calibration.verify(point, request["tolerance_N"])
+                result = {**result, "point": point.summary()}
             else:
                 index = request.get("point_index")
                 if index is None:
@@ -838,10 +934,9 @@ class Coordinator:
                     calibration.audit("recapture", request["reason"], asdict(calibration.points[index]), index)
                     calibration.points[index] = point
                 calibration.invalidate_fit()
-                result = asdict(point)
-                result.pop("raw_samples", None)
+                result = point.summary()
             self.capture.update(active=False, progress=1, status="complete", result=result)
-        except ValidationError as exc:
+        except (ValidationError, OSError) as exc:
             self.capture.update(active=False, progress=1, status="error", error=str(exc))
 
     def _list_runs(self) -> list[dict[str, Any]]:
@@ -986,6 +1081,9 @@ class Coordinator:
     def _connect(self, request: dict[str, Any]) -> dict[str, Any]:
         """Own one connection attempt; failed setup never leaves a claimed connection."""
         mode = request.get("mode", "simulation")
+        reset_defaults = request.get("reset_defaults") is True
+        if reset_defaults and request.get("confirmed") is not True:
+            raise ValidationError("Confirm restoring default calibration and clearing both force tares")
         if mode not in {"simulation", "serial"}:
             raise ValidationError("Choose Simulation or Arduino USB serial")
         if mode == "serial" and not str(request.get("port", "")).strip():
@@ -993,14 +1091,40 @@ class Coordinator:
         with self._lock:
             if self._connecting:
                 raise ValidationError("A controller connection is already in progress; wait for it to finish")
-            if self.device and self.device.connected:
+            if self.device and self.device.connected and not reset_defaults:
                 raise ValidationError("A controller is already connected; Disconnect before choosing another device")
             self._connecting = True
         candidate = None
+        changing_connection = False
         try:
             with self._operations:
                 if self._motion_busy():
                     raise ValidationError("Stop the current motion and finish saving before changing the connection")
+                if reset_defaults:
+                    current = self._require_stationary()
+                    if current.status.get("enabled") or self.unloaded_check or self.manual_control.mode:
+                        raise ValidationError("Disable manual controls and motor holding before restoring defaults")
+                    registry_path = self.state_dir / "active_calibrations.json"
+                    original = registry_path.read_text() if registry_path.exists() else "{}"
+                    backup_path = self.state_dir / "calibration-backups" / f"{datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(4)}.json"
+                    atomic_json(backup_path, {"created_utc": utc_now(), "mode": mode,
+                                "calibrations": [cal.to_dict() if cal else None for cal in self.calibrations],
+                                "drafts": [cal.to_dict() if cal else None for cal in self.calibration_drafts],
+                                "tares_N": list(self.tares_N), "active_registry_text": original})
+                    self._last_calibration_reset_backup = str(backup_path)
+                    try:
+                        registry = json.loads(original)
+                        if not isinstance(registry, dict):
+                            registry = {}
+                    except ValueError:
+                        registry = {}
+                    registry[mode] = [None, None]
+                    if mode == "serial" and "paths" in registry:
+                        registry["paths"] = [None, None]
+                    atomic_json(registry_path, registry)
+                    self._event("calibration_defaults_reset", {"backup_path": str(backup_path),
+                                "note": "Controller reconnect; force tares and references cleared"})
+                changing_connection = True
                 self.disconnect()
                 self.error = self._fatal_error = None
                 self._generation += 1
@@ -1013,14 +1137,29 @@ class Coordinator:
                 self._last_acq_event = None
                 self.calibrations = [None, None]
                 self.calibration_drafts = [None, None]
-                self._stable_raw = [deque(maxlen=100), deque(maxlen=100)]
+                self._stable_raw = [deque(maxlen=1000), deque(maxlen=1000)]
+                self._stable_sequences.clear()
+                self._stable_times.clear()
+                self._measurement_filter.reset()
                 callback = lambda kind, value: self._callback(kind, value, generation)
                 candidate = SimulatedDevice(callback) if mode == "simulation" else SerialDevice(str(request["port"]), callback)
                 self.device = candidate
+                if self.recipe.rate_hz not in candidate.capabilities.get("supported_rates_hz", [100]):
+                    self.recipe.rate_hz = candidate.capabilities.get("supported_rates_hz", [100])[0]
+                self._measurement_filter = MeasurementFilter(self.recipe.rate_hz)
+                self._restore_adc_reference(candidate)
+                if candidate.status.get("rate_hz") != self.recipe.rate_hz:
+                    candidate.command(Opcode.SET_ACQ, self.recipe.rate_hz, candidate.capabilities.get("adc_reference_V", 5))
+                    candidate.command(Opcode.GET_STATE)
                 self.calibrations = ([demo_calibration(1), demo_calibration(2)] if candidate.simulated else
                                      [nominal_calibration(channel, candidate.capabilities.get("adc_reference_V", 5.0),
                                                           candidate.capabilities.get("adc_bits", 10))
                                       for channel in (1, 2)])
+                if candidate.simulated:
+                    for calibration in self.calibrations:
+                        calibration.reference_V = candidate.capabilities.get("adc_reference_V", 5.0)
+                        calibration.minimum_voltage_V = .02 * calibration.reference_V
+                        calibration.maximum_voltage_V = .98 * calibration.reference_V
                 active = self.state_dir / "active_calibrations.json"
                 if active.exists():
                     try:
@@ -1030,17 +1169,28 @@ class Coordinator:
                             if index >= 2 or not path:
                                 continue
                             calibration = Calibration.from_dict(json.loads(Path(path).read_text()))
-                            if calibration.simulated == candidate.simulated:
+                            if (calibration.simulated == candidate.simulated
+                                    and abs(calibration.reference_V - candidate.capabilities.get("adc_reference_V", 5.0)) <= 1e-5
+                                    and calibration.adc_bits == candidate.capabilities.get("adc_bits", 10)):
                                 self.calibrations[index] = calibration
+                            else:
+                                self.error = "Saved calibration does not match this controller's measured ADC reference; recalibrate or choose a compatible saved profile"
                     except (OSError, ValueError, TypeError, KeyError, LoadFrameError) as exc:
                         self.error = f"Saved calibration needs review: {exc}"
                 self.zeros_steps = [0, 0]
+                self.test_setup.connect(candidate)
                 self.tares_N = [0.0, 0.0]
                 self._cancel_start.clear()
                 candidate.command(Opcode.ACQ_START)
+                candidate.command(Opcode.GET_STATE)
+                if reset_defaults and not candidate.simulated and (candidate.status.get("calibration_mask") or candidate.status.get("force_limit_mask")):
+                    raise DeviceError("Controller retained its old calibration after reconnect. Keep drives disabled and power-cycle the Mega before using defaults. The old calibration has been backed up.")
                 self.phase = "Fault" if candidate.status.get("fault_mask") else "Connected/Disarmed"
-                return {"simulated": candidate.simulated, "capabilities": candidate.capabilities}
+                return {"simulated": candidate.simulated, "capabilities": candidate.capabilities,
+                        "calibration_reset_backup": self._last_calibration_reset_backup if reset_defaults else None}
         except Exception as exc:
+            if not changing_connection:
+                raise
             if candidate:
                 candidate.close()
             if self.device is candidate:
@@ -1057,6 +1207,11 @@ class Coordinator:
         """Dispatch one authenticated GUI action, validating all operator values."""
         self.touch_ui()
         action = request.get("action")
+        if action == "calibration_reset_defaults":
+            device = self._require_stationary()
+            return self._connect({"mode": "simulation" if device.simulated else "serial",
+                                  "port": getattr(device, "port", ""), "reset_defaults": True,
+                                  "confirmed": request.get("confirmed")})
         if action == "connect" and self._motion_busy():
             raise ValidationError("Stop the current motion and finish saving before changing the connection")
         if action == "connect":
@@ -1098,7 +1253,7 @@ class Coordinator:
             directory = self._known_run(request.get("run_dir"))
             return save_plot(directory, request.get("data_url", ""), request.get("plot_type", "force_time"),
                              request.get("start_s"), request.get("end_s"),
-                             expected_run_uuid=request.get("run_uuid"))
+                             expected_run_uuid=request.get("run_uuid"), signal=request.get("signal", "raw"))
         if action == "choose_path":
             from .dialogs import choose_path
             return choose_path(self.jobs, request)
@@ -1108,6 +1263,8 @@ class Coordinator:
             self.phase = "Stopping"
             self._require_device().command(Opcode.RUN_STOP)
         with self._operations:
+            if action in {"confirm_axis_setup", "machine_zero", "specimen_zero", "invalidate_positions"}:
+                return self.test_setup.command(action, request)
             if action == "manual_enable":
                 return self.manual_control.enable(request)
             if action == "manual_disable":
@@ -1130,11 +1287,36 @@ class Coordinator:
                     raise ValidationError("Confirm Stop and Save before disconnecting an active operation")
                 self.disconnect()
                 return {"disconnected": True}
+            if action == "set_acquisition_rate":
+                device = self._require_stationary()
+                rate = finite(request.get("rate_hz"), "Acquisition rate")
+                if rate not in device.capabilities.get("supported_rates_hz", [100]):
+                    raise ValidationError("Choose a supported acquisition rate from this controller")
+                self._stop_acquisition_and_drain(device)
+                device.command(Opcode.SET_ACQ, int(rate), device.capabilities.get("adc_reference_V", 5))
+                self.recipe.rate_hz = int(rate)
+                self._measurement_filter = MeasurementFilter(rate)
+                self._stable_raw = [deque(maxlen=1000), deque(maxlen=1000)]
+                self._stable_times.clear(); self._stable_sequences.clear(); self.plot.clear(); self.latest = None
+                device.command(Opcode.ACQ_START)
+                device.command(Opcode.GET_STATE)
+                atomic_json(self.state_dir / "last_recipe.json", self.recipe.to_dict())
+                self._event("acquisition_rate_changed", {"rate_hz_per_channel": int(rate)})
+                return {"rate_hz": int(rate)}
             if action == "configure":
                 device = self._require_stationary()
                 recipe = Recipe.from_dict(request.get("recipe", request), tuple(device.capabilities.get("supported_rates_hz", [100])))
+                self.test_setup.bind(recipe)
                 recipe.validate_motion(self.configs)
+                if device.status.get("rate_hz") != recipe.rate_hz:
+                    self._stop_acquisition_and_drain(device)
+                    device.command(Opcode.SET_ACQ, recipe.rate_hz, device.capabilities.get("adc_reference_V", 5))
+                    self._stable_raw = [deque(maxlen=1000), deque(maxlen=1000)]
+                    self._stable_times.clear(); self._stable_sequences.clear(); self.plot.clear()
+                    device.command(Opcode.ACQ_START)
                 self.recipe = recipe
+                if self._measurement_filter.rate_hz != recipe.rate_hz:
+                    self._measurement_filter = MeasurementFilter(recipe.rate_hz)
                 atomic_json(self.state_dir / "last_recipe.json", recipe.to_dict())
                 return recipe.to_dict()
             if action == "machine_config":
@@ -1150,6 +1332,8 @@ class Coordinator:
                     device.command(Opcode.SET_AXIS, index, config.steps_per_mm, config.minimum_mm, config.maximum_mm,
                                    config.max_speed_mm_s, config.acceleration_mm_s2, int(config.invert_direction))
                 self.configs = configs
+                self.test_setup.origins = [None, None]
+                self.test_setup.specimen = [None, None]
                 self._mechanics_need_reapply = False
                 atomic_json(self.state_dir / "machine.json", {"axes": [asdict(item) for item in configs]})
                 return [asdict(item) for item in configs]
@@ -1166,12 +1350,14 @@ class Coordinator:
                 if device.status.get("enabled"):
                     device.command(Opcode.DISABLE)
                 device.command(Opcode.REFERENCE, axis, position)
+                self.test_setup.origins[axis - 1] = self.test_setup.specimen[axis - 1] = None
                 return {"axis": axis, "position_mm": position}
             if action == "set_adc_reference":
                 device = self._require_stationary()
                 reference = finite(request.get("reference_V"), "Measured ADC reference (V)", .1, 5.5)
                 current = device.capabilities.get("adc_reference_V", 5)
                 if abs(reference - current) < 1e-5:
+                    self._persist_adc_reference(device)
                     return {"reference_V": current, "calibrations_invalidated": False}
                 self._confirm_setup(request, device, any(self.calibrations) or any(self.calibration_drafts))
                 self._stop_acquisition_and_drain(device)
@@ -1183,8 +1369,14 @@ class Coordinator:
                                       for channel in (1, 2)])
                 self.calibration_drafts = [None, None]
                 self.tares_N = [0, 0]
-                self._stable_raw = [deque(maxlen=100), deque(maxlen=100)]
+                self._stable_raw = [deque(maxlen=1000), deque(maxlen=1000)]
+                self._stable_sequences.clear()
+                self._stable_times.clear()
+                self._measurement_filter.reset()
+                self.latest = None
+                self.plot.clear()
                 self._persist_active_calibrations(device)
+                self._persist_adc_reference(device)
                 device.command(Opcode.ACQ_START)
                 return {"reference_V": device.capabilities.get("adc_reference_V", reference),
                         "calibrations_invalidated": True}
@@ -1218,33 +1410,41 @@ class Coordinator:
                     self.error = None
                     self.phase = "Connected/Disarmed"
                 return result
-            if action in {"jog", "move", "jog_stop", "zero", "tare"}:
+            if action in {"jog", "move", "jog_stop", "zero", "tare", "clear_tare"}:
                 device = self._require_device()
-                axis = axis_index(request.get("axis", request.get("channel", 0)), action in {"zero", "tare", "jog_stop"})
+                axis = axis_index(request.get("axis", request.get("channel", 0)), action in {"zero", "tare", "clear_tare", "jog_stop"})
                 if action == "jog_stop":
                     return device.command(Opcode.JOG_STOP, axis)
                 if self.capture.get("active"):
                     raise ValidationError("Finish or cancel the calibration capture before positioning")
-                if action in {"zero", "tare"}:
+                if action in {"zero", "tare", "clear_tare"}:
                     self._require_stationary()
                     if action == "zero":
                         result = device.command(Opcode.ZERO, axis)
                         device.command(Opcode.GET_STATE)
                         self.zeros_steps = [device.status["display_zero1_steps"], device.status["display_zero2_steps"]]
                         return result
-                    if not device.status.get("acq_active"):
+                    if action == "tare" and not device.status.get("acq_active"):
                         device.command(Opcode.ACQ_START)
                         self._wait_fresh_samples(device)
-                    if time.monotonic() - self._last_sample_at > 0.5:
+                    if action == "tare" and time.monotonic() - self._last_sample_at > 0.5:
                         raise ValidationError("A fresh valid force reading is required before tare")
                     offsets = {}
                     for channel in (1, 2):
                         if axis not in (0, channel):
                             continue
-                        value = self.latest.get(f"cell{channel}_force_N") if self.latest else None
-                        if value is None:
-                            raise ValidationError("A fresh valid force reading is required before tare")
-                        offsets[channel] = finite(value, "Force tare")
+                        if action == "clear_tare":
+                            offsets[channel] = 0.0
+                            continue
+                        window = self._stability(channel)
+                        calibration = self.calibrations[channel - 1]
+                        if not window["stable"] or not calibration or not calibration.conversion_available:
+                            raise ValidationError("Wait for a stable averaged reading before tare")
+                        voltage = window["voltage_V"]
+                        if (calibration.minimum_voltage_V is not None and voltage < calibration.minimum_voltage_V
+                                or calibration.maximum_voltage_V is not None and voltage > calibration.maximum_voltage_V):
+                            raise ValidationError("The averaged voltage is outside the active calibration range")
+                        offsets[channel] = finite(calibration.force(voltage), "Averaged force tare")
                     for channel, offset in offsets.items():
                         # Send the same explicit tare to both conversions; a separate
                         # device TARE would sample a later ADC scan and could disagree.
@@ -1253,7 +1453,7 @@ class Coordinator:
                         if calibration and calibration.ready:
                             self._upload_calibration(channel)
                             device.command(Opcode.SET_FORCE_LIMIT, channel, self.recipe.force_min_N[channel - 1], self.recipe.force_max_N[channel - 1])
-                    self._event("force_tare", {"offsets_N": offsets})
+                    self._event("force_tare", {"offsets_N": offsets, "basis": "cleared" if action == "clear_tare" else "recent stable averaged voltage"})
                     return {"tares_N": list(self.tares_N)}
                 checks = self.manual_readiness(axis)
                 blocked = {item["code"]: item for item in checks if not item["ready"]}
@@ -1333,9 +1533,13 @@ class Coordinator:
                 if selected is None:
                     raise ValidationError("Select a verified calibration matching this sensor, channel, mode, and ADC reference")
                 calibration = Calibration.from_dict(json.loads(Path(selected["path"]).read_text()))
-                self._upload_calibration(channel, calibration)
+                self._upload_calibration(channel, calibration, tare_N=0.0)
                 device.command(Opcode.SET_FORCE_LIMIT, channel, self.recipe.force_min_N[channel - 1], self.recipe.force_max_N[channel - 1])
                 self.calibrations[channel - 1] = calibration
+                previous_tare = self.tares_N[channel - 1]
+                self.tares_N[channel - 1] = 0.0
+                self._event("calibration_activated", {"channel": channel, "calibration_id": calibration.calibration_id,
+                            "cleared_tare_N": previous_tare})
                 self.calibration_drafts[channel - 1] = None
                 self._persist_active_calibrations(device)
                 return self._calibration_ui(channel)
@@ -1354,9 +1558,13 @@ class Coordinator:
                     raise ValidationError("Wait for the weight capture to finish")
                 calibration = self._draft(channel)
                 path = calibration.save(self.state_dir / "calibration")
-                self._upload_calibration(channel, calibration)
+                self._upload_calibration(channel, calibration, tare_N=0.0)
                 device.command(Opcode.SET_FORCE_LIMIT, channel, self.recipe.force_min_N[channel - 1], self.recipe.force_max_N[channel - 1])
                 self.calibrations[channel - 1] = calibration
+                previous_tare = self.tares_N[channel - 1]
+                self.tares_N[channel - 1] = 0.0
+                self._event("calibration_activated", {"channel": channel, "calibration_id": calibration.calibration_id,
+                            "cleared_tare_N": previous_tare})
                 self.calibration_drafts[channel - 1] = None
                 self._persist_active_calibrations(device)
                 return {"path": str(path), "calibration_id": calibration.calibration_id}
@@ -1372,8 +1580,9 @@ class Coordinator:
                 return self._list_runs()
             if action == "read_manifest":
                 return json.loads((self._known_run(request.get("run_dir")) / "metadata.json").read_text())
-            if action == "open_folder":
-                directory = self._known_run(request.get("run_dir"))
+            if action in {"open_folder", "open_calibration_folder"}:
+                directory = self._known_run(request.get("run_dir")) if action == "open_folder" else self.output_dir / "CalibrationCaptures"
+                directory.mkdir(parents=True, exist_ok=True)
                 command = ["open", str(directory)] if sys.platform == "darwin" else ["xdg-open", str(directory)]
                 if sys.platform == "win32":
                     import os
@@ -1392,6 +1601,25 @@ class Coordinator:
                 self.disconnect()
                 return {"shutdown": True}
             raise ValidationError(f"Unknown application action: {action}")
+
+    def _test_sample_values(self, sample):
+        values = {}
+        for i in range(2):
+            axis = i + 1; scale = self.configs[i].steps_per_mm
+            steps = (sample.position1_steps, sample.position2_steps)[i]
+            valid = bool(sample.quality & (16 << i)) and not self._mechanics_need_reapply
+            zero = self.test_setup.specimen[i]
+            values[f"axis{axis}_machine_est_mm"] = steps / scale if valid else None
+            displacement = (steps - zero["position_steps"]) / scale if valid and zero else None
+            values[f"axis{axis}_test_est_mm"] = displacement
+            observation = self.test_setup.observations[i]
+            values[f"axis{axis}_test_up_mm"] = displacement * (1 if observation["extends"] == "up" else -1) if displacement is not None and observation else None
+            target = None
+            if (self.recipe.control_mode == "force_cycle" and self.recipe.axes[i].enabled
+                    and self.logger and self.logger.start_time_us is not None and sample.run_id == self._active_token):
+                target = self.recipe.axes[i].force_target(max(0, (sample.device_time_us - self.logger.start_time_us) / 1e6))
+            values[f"cell{axis}_target_net_force_N"] = target
+        return values
 
     def _start_run(self, request: dict[str, Any]) -> dict[str, Any]:
         """Preflight files before any approach, then start one reconciled acquisition generation."""
@@ -1413,6 +1641,12 @@ class Coordinator:
             raise RecordingError(f"Cannot create run files: {exc}") from exc
         self.output_dir = output
         self.logger = logger
+        logger.manifest["test_setup"] = self.test_setup.snapshot()
+        logger.manifest["force_control"] = {"enabled": self.recipe.control_mode == "force_cycle",
+            "update_hz": 100, "feedback_filter": "20 Hz one-pole at 100 Hz", "controller": "bounded proportional velocity, acceleration limited, no integral",
+            "target_column": "cellN_target_net_force_N (reconstructed from device start-force event and recipe)",
+            "tracking_stop": "absolute target-feedback error above configured tolerance for 2 s after initial ramp",
+            "qualification": "Physical gain, polarity, specimen coupling and achievable frequency must be verified"}
         self._known_run_dirs.add(logger.directory)
         self._active_token = None
         self.error = None
@@ -1434,8 +1668,17 @@ class Coordinator:
             for index, axis in enumerate(self.recipe.axes):
                 if axis.enabled:
                     mask |= 1 << index
-                values.extend((axis.center_mm, axis.amplitude_mm, axis.frequency_hz, axis.phase_deg))
-            device.command(Opcode.SET_RECIPE, round(self.recipe.duration_s * 1000), mask, *values)
+                if self.recipe.control_mode == "position_sine":
+                    values.extend((axis.center_mm, axis.amplitude_mm, axis.frequency_hz, axis.phase_deg))
+                else:
+                    values.extend((axis.center_mm, axis.target_mm, axis.frequency_hz, axis.phase_deg, axis.ramp_s,
+                        axis.force_low_N, axis.force_high_N, axis.force_gain_mm_s_N, axis.control_speed_mm_s,
+                        axis.control_min_mm, axis.control_max_mm, axis.tracking_tolerance_N, axis.force_polarity))
+            if self.recipe.control_mode == "position_sine":
+                device.command(Opcode.SET_RECIPE, round(self.recipe.duration_s * 1000), mask, *values)
+            else:
+                code = {"displacement_cycle": 1, "displacement_once": 2, "force_cycle": 3}[self.recipe.control_mode]
+                device.command(Opcode.SET_TEST, round(self.recipe.duration_s * 1000), mask, code, *values)
             # Approach monitoring protects the fixture but is separate from recorded test scans.
             device.command(Opcode.ACQ_START)
             self._wait_fresh_samples(device)
@@ -1452,8 +1695,10 @@ class Coordinator:
                     continue
                 device.command(Opcode.GET_STATE)
                 actual = device.status[f"position{index+1}_steps"] / self.configs[index].steps_per_mm
-                delta = axis.position(0) - actual
+                delta = axis.test_position(0, self.recipe.control_mode) - actual
                 if abs(delta) > 1 / self.configs[index].steps_per_mm:
+                    if self.recipe.control_mode != "position_sine":
+                        raise ValidationError("Return to each specimen zero before Start; no automatic reposition is performed")
                     speed = min(1.0, self.configs[index].max_speed_mm_s)
                     device.command(Opcode.MOVE, index + 1, delta, speed)
                     deadline = time.monotonic() + abs(delta) / speed + 10

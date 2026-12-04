@@ -69,14 +69,14 @@ def test_two_channel_calibration_capture_fit_independent_check(coordinator):
         for force in (-30, 0, 30):
             coordinator.command({"action": "set_simulated_load", "channel": channel, "force_N": force})
             time.sleep(.02)
-            coordinator.command({"action": "calibration_capture", "channel": channel, "force_N": force, "duration_s": .1})
+            coordinator.command({"action": "calibration_capture", "channel": channel, "force_N": force, "duration_s": .5})
             wait_for(lambda: not coordinator.capture["active"])
             assert coordinator.capture["status"] == "complete", coordinator.capture
         coordinator.command({"action": "calibration_fit", "channel": channel, "tolerance_N": .5})
         coordinator.command({"action": "set_simulated_load", "channel": channel, "force_N": 15})
         time.sleep(.02)
         coordinator.command({"action": "calibration_verify", "channel": channel, "force_N": 15,
-                             "duration_s": .1, "tolerance_N": .5})
+                             "duration_s": .5, "tolerance_N": .5})
         wait_for(lambda: not coordinator.capture["active"])
         assert coordinator.capture["status"] == "complete", coordinator.capture
         saved = coordinator.command({"action": "calibration_save", "channel": channel})
@@ -181,7 +181,7 @@ def test_disconnect_during_run_confirms_stop_and_saves_data(coordinator):
 def test_force_tare_is_shared_with_device_and_does_not_change_calibration(coordinator):
     before = coordinator.calibrations[0].calibration_id
     coordinator.command({"action": "set_simulated_load", "channel": 1, "force_N": 10})
-    wait_for(lambda: coordinator.latest["cell1_force_N"] > 9)
+    wait_for(lambda: coordinator.latest["cell1_force_N"] > 9 and len(coordinator._stable_raw[0]) >= 100 and len(set(list(coordinator._stable_raw[0])[-100:])) == 1)
     coordinator.command({"action": "tare", "channel": 1})
     wait_for(lambda: abs(coordinator.latest["cell1_net_force_N"]) < .001)
     assert coordinator.calibrations[0].calibration_id == before

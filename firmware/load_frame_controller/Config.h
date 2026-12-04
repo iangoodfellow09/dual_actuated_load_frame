@@ -2,10 +2,14 @@
 #include <stdint.h>
 namespace loadframe {
 constexpr char FIRMWARE_NAME[] = "DUAL_ACTUATOR_LOAD_FRAME";
-constexpr char FIRMWARE_VERSION[] = "0.4.4";
+constexpr char FIRMWARE_VERSION[] = "0.5.0";
 constexpr uint32_t SERIAL_BAUD_RATE = 115200;
 // Implemented profile, awaiting physical timing/accuracy qualification.
 constexpr uint16_t SAMPLE_RATE_HZ = 100;
+constexpr uint16_t MAX_SAMPLE_RATE_HZ = 500;
+inline bool supportedSampleRate(uint16_t rate) {
+    return rate == 100 || rate == 200 || rate == 250 || rate == 500;
+}
 constexpr uint32_t MAX_STEP_SPS = 5000;
 // Leave main-loop/ADC service time on the 16 MHz AVR while both axes are moving.
 constexpr uint32_t PULSE_TIMER_HZ = 10000;

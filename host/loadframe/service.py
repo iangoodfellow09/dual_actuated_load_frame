@@ -73,6 +73,19 @@ class ApplicationHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _state_snapshot(self) -> dict:
+        """Avoid repeatedly serializing unused raw history for the operator UI."""
+        mode = self.headers.get("X-LoadFrame-Plot", "full")
+        state = self.server.coordinator.state(include_plot=mode != "none", display_plot=mode == "display")
+        if mode == "display":
+            fields = ("sample_seq", "device_time_us", "elapsed_s", "quality_flags",
+                      "cell1_net_force_N", "cell2_net_force_N",
+                      "cell1_filtered_net_force_N", "cell2_filtered_net_force_N",
+                      "axis1_position_est_mm", "axis2_position_est_mm",
+                      "axis1_target_mm", "axis2_target_mm", "cell1_target_net_force_N", "cell2_target_net_force_N")
+            state["plot"] = [{key: point.get(key) for key in fields} for point in state["plot"]]
+        return state
+
     def _authorized(self) -> bool:
         """Require a per-launch bearer token on all state-changing and data APIs."""
         supplied = self.headers.get("Authorization", "")
@@ -89,7 +102,7 @@ class ApplicationHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown application endpoint"})
                 return
             self.server.coordinator.touch_ui()
-            self._json(HTTPStatus.OK, {"ok": True, "state": self.server.coordinator.state()})
+            self._json(HTTPStatus.OK, {"ok": True, "state": self._state_snapshot()})
             return
         relative = "index.html" if path == "/" else path.lstrip("/")
         candidate = (self.server.static_dir / relative).resolve()
@@ -126,11 +139,11 @@ class ApplicationHandler(BaseHTTPRequestHandler):
             if length > 65536 and request.get("action") != "save_plot":
                 raise ValueError("Application request is too large")
             result = self.server.coordinator.command(request)
-            self._json(HTTPStatus.OK, {"ok": True, "result": result, "state": self.server.coordinator.state()})
+            self._json(HTTPStatus.OK, {"ok": True, "result": result, "state": self._state_snapshot()})
             if request.get("action") == "shutdown":
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
         except (LoadFrameError, ValueError, TypeError, KeyError) as exc:
-            self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc), "state": self.server.coordinator.state()})
+            self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc), "state": self._state_snapshot()})
         except Exception as exc:
             # Surface diagnostics inside the GUI; do not expose tokens, tracebacks, or terminal requirements.
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"Application operation failed: {exc}"})

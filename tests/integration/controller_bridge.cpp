@@ -14,6 +14,7 @@
 using namespace loadframe;
 static ControllerCore core;
 static uint32_t session = 0, asynchronousId = 0;
+static DeltaBatch batch;
 
 /** Send one actual firmware-coded frame across the test pseudo-terminal. */
 static void sendPacket(Packet &packet) {
@@ -59,7 +60,18 @@ static void sample(uint64_t now, uint32_t sequence) {
     writer.u16(scan.raw[0]); writer.u16(scan.raw[1]);
     writer.i32(scan.position[0]); writer.i32(scan.position[1]);
     writer.i32(scan.target[0]); writer.i32(scan.target[1]);
-    writer.u8(scan.state); writer.u16(quality); packet.length = writer.length; sendPacket(packet);
+    writer.u8(scan.state); writer.u16(quality); packet.length = writer.length;
+    if(core.sampleRate()>=200){
+        if(!batch.append(packet.payload,packet.length)){
+            batch.packet.type=DATA_DELTA;batch.packet.session=session;batch.packet.id=++asynchronousId;
+            sendPacket(batch.packet);batch.clear();
+            if(!batch.append(packet.payload,packet.length))_exit(10);
+        }
+        if(batch.count()>=(core.sampleRate()>=500?8:4)){
+            batch.packet.type=DATA_DELTA;batch.packet.session=session;batch.packet.id=++asynchronousId;
+            sendPacket(batch.packet);batch.clear();
+        }
+    } else sendPacket(packet);
 }
 
 /** Relay asynchronous actual-Core events, including final sample counts. */
@@ -70,6 +82,7 @@ static void events() {
         Writer writer(packet.payload, sizeof(packet.payload));
         writer.u8(event.code); writer.u64(event.timeUs); writer.u32(event.runId);
         writer.u32(event.sequence); writer.u8(event.state); writer.u16(event.reason);
+        if (event.code == RUN_STARTED) { writer.f32(event.startForceN[0]); writer.f32(event.startForceN[1]); }
         if (event.code == ACQUISITION_ENDED) {
             writer.u32(event.scheduled); writer.u32(event.acquired); writer.u32(event.overruns);
         }
@@ -89,11 +102,12 @@ int main() {
         while (nextPulse <= now) {
             core.pulseTick(0);  // Virtual NC contacts healthy; no physical I/O.
             if (nextPulse >= nextService) { core.service(nextPulse, 0); nextService = nextPulse + 1000; }
-            if (core.acquisitionRequested() && !acquiring) { acquiring = true; sequence = 0; nextScan = nextPulse + 10000; }
+            if (core.acquisitionRequested() && !acquiring) { acquiring = true; sequence = 0; nextScan = nextPulse + 1000000 / core.sampleRate(); }
             if (!core.acquisitionRequested() && acquiring) {
+                if(batch.count()){batch.packet.type=DATA_DELTA;batch.packet.session=session;batch.packet.id=++asynchronousId;sendPacket(batch.packet);batch.clear();}
                 core.finishAcquisition(nextPulse, sequence, sequence, sequence, 0); acquiring = false;
             }
-            if (acquiring && nextPulse >= nextScan) { sample(nextScan, ++sequence); nextScan += 10000; }
+            if (acquiring && nextPulse >= nextScan) { sample(nextScan, ++sequence); nextScan += 1000000 / core.sampleRate(); }
             nextPulse += PULSE_TICK_US;
         }
         uint8_t bytes[512]; ssize_t count = read(STDIN_FILENO, bytes, sizeof(bytes));

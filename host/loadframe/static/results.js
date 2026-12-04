@@ -10,6 +10,7 @@
     <div class="history-summary" id="history-summary"></div>
     <div class="history-controls">
       <label>Plot<select id="history-mode"><option value="force_time">Force versus time</option><option value="force_distance">Force versus estimated actuator distance</option></select></label>
+      <label>Signal<select id="history-signal"><option value="filtered">Filtered · recorded 25 Hz</option><option value="raw">Raw · unfiltered</option></select></label>
       <label>Force display<select id="history-force"><option value="net">Net force · tare removed</option><option value="absolute">Calibrated force · before tare</option></select></label>
       <label>From <span class="unit">device elapsed seconds</span><input id="history-start" type="number" step="any" placeholder="Beginning"></label>
       <label>To <span class="unit">device elapsed seconds</span><input id="history-end" type="number" step="any" placeholder="End"></label>
@@ -78,6 +79,9 @@
       loading = false; result = null; message('The returned plot belongs to another run. Reselect the test.', true); controls(); draw(); return;
     }
     result = data; loading = false;
+    const filteredAvailable = !!data.metadata?.filtering?.enabled;
+    $('history-signal').querySelector('[value="filtered"]').disabled = !filteredAvailable;
+    if (!filteredAvailable) $('history-signal').value = 'raw';
     $('history-start').value = data.range.start_s == null ? '' : Number(data.range.start_s.toFixed(6));
     $('history-end').value = data.range.end_s == null ? '' : Number(data.range.end_s.toFixed(6));
     renderSummary(data.metadata);
@@ -141,7 +145,8 @@
       return;
     }
     const mode = $('history-mode').value, absolute = $('history-force').value === 'absolute';
-    const forceKeys = absolute ? ['cell1_force_N', 'cell2_force_N'] : ['cell1_net_force_N', 'cell2_net_force_N'];
+    const filtered = $('history-signal').value === 'filtered';
+    const forceKeys = [1, 2].map(i => `cell${i}_${filtered ? 'filtered_' : ''}${absolute ? '' : 'net_'}force_N`);
     const positionKeys = ['axis1_position_est_mm', 'axis2_position_est_mm'];
     const points = result.points;
     const ys = points.flatMap(point => forceKeys.map(key => point[key])).filter(value => value != null && Number.isFinite(value));
@@ -154,7 +159,7 @@
     const x = value => left + (value - xmin) / (xmax - xmin) * (right - left), y = value => bottom - (value - ymin) / (ymax - ymin) * (bottom - top);
     cachedCanvasGeometry = {left, right, xmin, xmax, mode};
     ctx.font = '600 12px "Segoe UI", Arial, sans-serif';
-    label(ctx, mode === 'force_time' ? `${absolute ? 'Calibrated' : 'Net'} force vs time` : `${absolute ? 'Calibrated' : 'Net'} force vs estimated distance`, left, 18, '#213b4b');
+    label(ctx, mode === 'force_time' ? `${filtered ? 'FILTERED 25 Hz' : 'RAW'} ${absolute ? 'absolute' : 'net'} force vs time` : `${filtered ? 'FILTERED 25 Hz' : 'RAW'} ${absolute ? 'absolute' : 'net'} force vs estimated distance`, left, 18, '#213b4b');
     ctx.font = '10px "Segoe UI", Arial, sans-serif';
     label(ctx, fittedText(ctx, `${result.metadata.specimen || 'Recorded test'} · ${human(result.range.start_s)} to ${human(result.range.end_s)} s`, right - left), left, 35);
     for (let channel = 0; channel < 2; channel++) {
@@ -179,7 +184,7 @@
       ctx.beginPath(); ctx.strokeStyle = colors[channel]; ctx.lineWidth = 1.8; ctx.setLineDash(channel ? [6, 3] : []);
       for (const point of points) {
         const xv = mode === 'force_time' ? point.elapsed_s : point[positionKeys[channel]], yv = point[forceKeys[channel]];
-        const mask = (1 << channel) | (mode === 'force_distance' ? 1 << (channel + 2) : 0);
+        const mask = (1 << (channel + (filtered ? 4 : 0))) | (mode === 'force_distance' ? 1 << (channel + 2) : 0);
         if (point.series_break_mask & mask) connected = false;
         if (xv == null || yv == null || !Number.isFinite(xv) || !Number.isFinite(yv)) { connected = false; continue; }
         if (connected) ctx.lineTo(x(xv), y(yv)); else ctx.moveTo(x(xv), y(yv));
@@ -206,6 +211,7 @@
   window.addEventListener('resize', draw);
   $('history-mode').addEventListener('change', draw);
   $('history-force').addEventListener('change', draw);
+  $('history-signal').addEventListener('change', draw);
   $('history-apply').addEventListener('click', () => { try { loadInterval(optionalNumber('history-start'), optionalNumber('history-end')); } catch (error) { message(error.message, true); } });
   $('history-full').addEventListener('click', () => loadInterval());
   function zoom(factor) {
@@ -241,7 +247,7 @@
     try {
       draw();
       const saved = await api().command('save_plot', {run_dir: directory(imageRun), run_uuid: imageResult.run_uuid,
-        data_url: $('history-chart').toDataURL('image/png'), plot_type: $('history-mode').value,
+        data_url: $('history-chart').toDataURL('image/png'), plot_type: $('history-mode').value, signal: $('history-signal').value,
         start_s: imageResult.range.start_s, end_s: imageResult.range.end_s});
       if (expected === generation) message(`Selected-run plot saved: ${saved.output}`);
     } catch (error) { if (expected === generation) message(error.message, true); }

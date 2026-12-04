@@ -6,6 +6,7 @@ from dataclasses import asdict
 import math
 import secrets
 import struct
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -14,9 +15,13 @@ from .errors import DeviceError, ValidationError
 from .models import AxisConfig, Recipe
 from .protocol import (ACK, CAPS, COMMAND_STRUCTS, DATA, EVENT, STATUS, STATUS_FIELDS, EventCode,
                        MachineState, MessageType, Opcode, Packet, Quality, Sample, StreamDecoder,
-                       decode_capabilities, decode_status)
+                       decode_capabilities, decode_status, decode_sample_packet)
 
 Callback = Callable[[str, Any], None]
+
+
+class ReplyTimeout(DeviceError):
+    """No matching reply; callers may only recover explicitly idempotent requests."""
 
 
 def serial_ports() -> list[dict[str, Any]]:
@@ -88,13 +93,15 @@ class Device:
                 raise ValueError("Invalid final acquisition event")
             event.update(zip(("scheduled_scans", "acquired_scans", "overrun_count"),
                              struct.unpack_from("<III", payload, EVENT.size)))
+        if code == EventCode.RUN_STARTED and len(payload) == EVENT.size + 8:
+            event["start_force_N"] = list(struct.unpack_from("<ff", payload, EVENT.size))
         self.callback("event", event)
 
 
 class SerialDevice(Device):
     """One serial reader and bounded framed request/response transport."""
 
-    def __init__(self, port: str, callback: Callback, baud: int = 115200) -> None:
+    def __init__(self, port: str, callback: Callback, baud: int | None = None) -> None:
         """Open only an explicitly selected port and establish the binary handshake."""
         super().__init__(callback)
         try:
@@ -108,17 +115,34 @@ class SerialDevice(Device):
         self._pending_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._next_id = 1
+        self.query_retries = 0
+        self._exclusive_tty = False
         try:
-            self.serial = serial.Serial(port, baud, timeout=0.02, write_timeout=0.1,
+            self.serial = serial.Serial(port, baud or 115200, timeout=0.02, write_timeout=0.1,
                                         bytesize=8, parity="N", stopbits=1)
+            if sys.platform.startswith("linux"):
+                import fcntl, termios
+                fcntl.ioctl(self.serial.fileno(), termios.TIOCEXCL)
+                self._exclusive_tty = True
         except Exception as exc:
+            if hasattr(self, "serial"):
+                self.serial.close()
             raise DeviceError(f"Cannot open controller {port}: {exc}") from exc
         self._thread = threading.Thread(target=self._read_loop, name="loadframe-serial", daemon=True)
         self._thread.start()
         try:
             # Opening a Mega USB serial port can reset it; await boot without issuing motion.
             time.sleep(1.5)
-            self.command(Opcode.HELLO)
+            try:
+                self.command(Opcode.HELLO)
+            except DeviceError:
+                if baud is not None or self.serial.baudrate == 115200:
+                    raise
+                # Read-only handshake fallback for released 115200-baud controllers.
+                self.serial.baudrate = 115200
+                self.decoder = StreamDecoder()
+                self.error = None
+                self.command(Opcode.HELLO)
             self.command(Opcode.CAPS)
             self.command(Opcode.GET_STATE)
             self.connected = True
@@ -127,7 +151,24 @@ class SerialDevice(Device):
             raise
 
     def command(self, opcode: Opcode, *values: Any) -> dict[str, Any]:
-        """Send exactly once and wait for its ID-matched ACK; timeout means uncertain state."""
+        """Recover queries/stops promptly; never replay a motion or setup operation."""
+        recoverable = opcode in {Opcode.HEARTBEAT, Opcode.GET_STATE, Opcode.CAPS,
+                                 Opcode.STOP_ALL, Opcode.RUN_STOP, Opcode.JOG_STOP, Opcode.ACQ_STOP}
+        attempts = 3 if recoverable else 1
+        for attempt in range(attempts):
+            try:
+                return self._command_once(opcode, *values, reply_timeout=.1 if recoverable else 1.0)
+            except ReplyTimeout:
+                if attempt + 1 < attempts:
+                    self.query_retries += 1
+                    continue
+                self.error = f"No reply to {opcode.name}; device state is uncertain. Do not repeat motion automatically."
+                self.connected = False
+                self.status.update(state="UNKNOWN", uncertain=True)
+                raise DeviceError(self.error)
+
+    def _command_once(self, opcode: Opcode, *values: Any, reply_timeout: float = 1.0) -> dict[str, Any]:
+        """Send one fresh request ID; a lost MOVE can never execute twice."""
         if self._stop.is_set():
             raise DeviceError(self.error or "Controller is disconnected")
         layout = COMMAND_STRUCTS.get(opcode)
@@ -142,17 +183,24 @@ class SerialDevice(Device):
                 self._pending[request_id] = pending
             try:
                 wire = Packet(MessageType.COMMAND, self.session_id, request_id, bytes([opcode]) + body).encode()
-                self.serial.write(wire)
+                if self.serial.baudrate > 115200:
+                    # High-rate acquisition needs a fast outbound UART. Commands
+                    # arrive sparsely: separate their bytes across USB frames so
+                    # the AVR can service RX between bounded timer/ADC ISRs.
+                    # The frame is still serialized under the same write lock;
+                    # no motion command is retried after an uncertain reply.
+                    for octet in wire:
+                        self.serial.write(bytes((octet,)))
+                        time.sleep(.001)
+                else:
+                    self.serial.write(wire)
             except Exception:
                 with self._pending_lock:
                     self._pending.pop(request_id, None)
                 raise
         try:
-            if not pending["event"].wait(1.0):
-                self.error = f"No reply to {opcode.name}; device state is uncertain. Do not repeat motion automatically."
-                self.connected = False
-                self.status.update(state="UNKNOWN", uncertain=True)
-                raise DeviceError(self.error)
+            if not pending["event"].wait(reply_timeout):
+                raise ReplyTimeout(f"No matching reply to {opcode.name}")
             packet = pending["reply"]
             if packet is None:
                 raise DeviceError(self.error or "Controller connection closed")
@@ -197,8 +245,9 @@ class SerialDevice(Device):
                             if pending:
                                 pending["reply"] = packet
                                 pending["event"].set()
-                        elif packet.kind == MessageType.DATA:
-                            self.callback("sample", Sample.from_payload(packet.payload))
+                        elif packet.kind in (MessageType.DATA, MessageType.DATA_BATCH, MessageType.DATA_DELTA):
+                            for sample in decode_sample_packet(packet):
+                                self.callback("sample", sample)
                         elif packet.kind == MessageType.EVENT:
                             self._event(packet.payload)
                         elif packet.kind == MessageType.STATUS:
@@ -221,6 +270,10 @@ class SerialDevice(Device):
         self._stop.set()
         self.connected = False
         try:
+            if self._exclusive_tty and self.serial.is_open:
+                import fcntl, termios
+                fcntl.ioctl(self.serial.fileno(), termios.TIOCNXCL)
+                self._exclusive_tty = False
             self.serial.close()
         finally:
             if threading.current_thread() is not self._thread:
@@ -268,9 +321,10 @@ class SimulatedDevice(Device):
         self.recipe = Recipe()
         self.capabilities = {"board": "SIMULATED Arduino Mega 2560", "board_code": 1,
                              "adc_bits": 10, "channels": 2, "wiring_confirmed": True,
-                             "minimum_rate_hz": 100, "maximum_rate_hz": 100, "rate_hz": 100,
+                             "minimum_rate_hz": 100, "maximum_rate_hz": 500, "rate_hz": 100,
                              "adc_reference_V": 5.0, "max_step_sps": 5000, "maximum_duration_ms": 86_400_000,
-                             "supported_rates_hz": [100], "feature_flags": 0xFF,
+                             "supported_rates_hz": [100, 200, 250, 500], "feature_flags": 0x6FF,
+                             "test_control_supported": True, "experimental_rates_hz": [200, 250, 500],
                              "limit_contact_type": "normally_open", "emergency_stop_contact_type": "normally_closed",
                              "emergency_stop_monitored": True,
                              "axis_config_mask": 3, "calibration_mask": 3}
@@ -289,6 +343,8 @@ class SimulatedDevice(Device):
                              self._state, reason)
         if code == EventCode.ACQ_ENDED:
             payload += struct.pack("<III", self._scheduled, self._acquired, 0)
+        if code == EventCode.RUN_STARTED:
+            payload += struct.pack("<ff", *(a.force_start_N for a in self.recipe.axes))
         self._event(payload)
 
     def _update_status(self) -> None:
@@ -375,8 +431,8 @@ class SimulatedDevice(Device):
             elif opcode == Opcode.SET_ACQ:
                 self._require_idle()
                 rate, reference = values
-                if rate != 100 or not math.isfinite(reference) or not .1 <= reference <= 5.5:
-                    raise DeviceError("Choose the 100 Hz profile and a measured reference of 0.1–5.5 V")
+                if rate not in self.capabilities["supported_rates_hz"] or not math.isfinite(reference) or not .1 <= reference <= 5.5:
+                    raise DeviceError("Choose a supported acquisition profile and a measured reference of 0.1–5.5 V")
                 if self._acq:
                     raise DeviceError("Stop acquisition before changing the ADC reference")
                 if reference != self.capabilities["adc_reference_V"]:
@@ -384,16 +440,25 @@ class SimulatedDevice(Device):
                     self.capabilities["calibration_mask"] = 0
                 self.capabilities["adc_reference_V"] = reference
                 self.recipe.rate_hz = rate
-            elif opcode == Opcode.SET_RECIPE:
+            elif opcode in (Opcode.SET_RECIPE, Opcode.SET_TEST):
                 self._require_idle()
                 duration, mask, *axis_values = values
+                mode = "position_sine"
+                if opcode == Opcode.SET_TEST:
+                    mode = {1: "displacement_cycle", 2: "displacement_once", 3: "force_cycle"}.get(axis_values.pop(0))
+                    if not mode: raise DeviceError("Unknown test control mode")
                 axes = []
                 for index in range(2):
-                    center, amp, freq, phase = axis_values[index * 4:index * 4 + 4]
-                    axes.append(dict(enabled=bool(mask & (1 << index)), center_mm=center, amplitude_mm=amp,
-                                     frequency_hz=freq, phase_deg=phase))
-                self.recipe = Recipe.from_dict(dict(duration_s=duration / 1000, rate_hz=100,
-                                                     sync_mode="independent", axes=axes))
+                    if opcode == Opcode.SET_RECIPE:
+                        center, amp, freq, phase = axis_values[index * 4:index * 4 + 4]
+                        axes.append(dict(enabled=bool(mask & (1 << index)), center_mm=center, amplitude_mm=amp,
+                                         frequency_hz=freq, phase_deg=phase))
+                    else:
+                        names = ("center_mm", "target_mm", "frequency_hz", "phase_deg", "ramp_s", "force_low_N", "force_high_N",
+                                 "force_gain_mm_s_N", "control_speed_mm_s", "control_min_mm", "control_max_mm", "tracking_tolerance_N", "force_polarity")
+                        axes.append(dict(zip(names, axis_values[index*13:index*13+13]), enabled=bool(mask & (1 << index))))
+                self.recipe = Recipe.from_dict(dict(duration_s=duration / 1000, rate_hz=self.recipe.rate_hz,
+                                                     sync_mode="independent", control_mode=mode, axes=axes), tuple(self.capabilities["supported_rates_hz"]))
                 self.recipe.validate_motion(self.configs)
             elif opcode == Opcode.ENABLE:
                 if self._fault:
@@ -454,11 +519,13 @@ class SimulatedDevice(Device):
                     raise DeviceError("Arm the recipe before starting")
                 if not self._acq:
                     raise DeviceError("Start acquisition before motion")
-                if any(axis.enabled and abs(axis.position(0) - self._position[index]) > 1 / self.configs[index].steps_per_mm
+                if any(axis.enabled and abs(axis.test_position(0, self.recipe.control_mode) - self._position[index]) > 1 / self.configs[index].steps_per_mm
                        for index, axis in enumerate(self.recipe.axes)):
                     raise DeviceError("Approach the initial waveform position before starting")
                 self._state = MachineState.RUNNING
                 self._run_start = self._clock()
+                for i, axis in enumerate(self.recipe.axes):
+                    axis.force_start_N = self._cal[i][0] * self._raw[i] * self.capabilities["adc_reference_V"] / 1023 + self._cal[i][1] - self._tares[i]
                 self._emit(EventCode.RUN_STARTED)
             elif opcode == Opcode.RUN_STOP:
                 self._stop_motion()
@@ -525,8 +592,17 @@ class SimulatedDevice(Device):
                     else:
                         for index, axis in enumerate(self.recipe.axes):
                             if axis.enabled:
-                                self._target[index] = axis.position(elapsed)
-                                self._position[index] = self._target[index]
+                                if self.recipe.control_mode == "force_cycle":
+                                    measured = self._cal[index][0] * self._raw[index] * self.capabilities["adc_reference_V"] / 1023 + self._cal[index][1] - self._tares[index]
+                                    error = axis.force_target(elapsed) - measured
+                                    speed = max(-axis.control_speed_mm_s, min(axis.control_speed_mm_s, error * axis.force_gain_mm_s_N * axis.force_polarity))
+                                    proposed = self._position[index] + speed * dt
+                                    if not axis.control_min_mm < proposed < axis.control_max_mm:
+                                        self._fault |= 8192; self._stop_motion(); self._emit(EventCode.FAULT, self._fault); break
+                                    self._position[index] = self._target[index] = proposed
+                                else:
+                                    self._target[index] = axis.test_position(elapsed, self.recipe.control_mode)
+                                    self._position[index] = self._target[index]
                 for index, (direction, speed, deadline) in list(self._jogs.items()):
                     if now >= deadline:
                         self._jogs.pop(index)

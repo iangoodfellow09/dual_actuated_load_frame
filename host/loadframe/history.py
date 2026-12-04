@@ -21,6 +21,7 @@ from .models import finite
 
 
 SERIES = ("cell1_net_force_N", "cell2_net_force_N", "axis1_position_est_mm", "axis2_position_est_mm")
+FILTERED_SERIES = ("cell1_filtered_net_force_N", "cell2_filtered_net_force_N")
 ALL_SERIES_MASK = (1 << len(SERIES)) - 1
 PLOT_TYPES = {"force_time", "force_distance"}
 MAX_PNG_BYTES = 4 * 1024 * 1024
@@ -81,13 +82,14 @@ def _point(row: dict[str, str]) -> dict[str, Any] | None:
     flags_value = _optional(row.get("quality_flags", 0))
     flags = int(flags_value) if flags_value is not None and flags_value == int(flags_value) else 0
     point: dict[str, Any] = {"elapsed_s": elapsed, "sample_seq": int(sequence), "quality_flags": flags}
-    for key in (*SERIES, "cell1_force_N", "cell2_force_N"):
+    for key in (*SERIES, *FILTERED_SERIES, "cell1_force_N", "cell2_force_N", "cell1_filtered_force_N", "cell2_filtered_force_N"):
         point[key] = _optional(row.get(key))
     point["device_time_us"] = row.get("device_time_us") or None
     # Keep invalid data empty even if an older CSV happened to write a numeric force.
     for channel, invalid in ((1, 4 | 1024), (2, 8 | 2048)):
         if not flags & (1 << (channel - 1)) or flags & invalid:
             point[f"cell{channel}_net_force_N"] = point[f"cell{channel}_force_N"] = None
+            point[f"cell{channel}_filtered_net_force_N"] = point[f"cell{channel}_filtered_force_N"] = None
         if not flags & (1 << (channel + 3)):
             point[f"axis{channel}_position_est_mm"] = None
     return point
@@ -105,6 +107,7 @@ def _summary(manifest: dict[str, Any]) -> dict[str, Any]:
             "rate_hz": recipe.get("rate_hz"), "duration_s": recipe.get("duration_s"),
             "calibration_ids": manifest.get("calibration_ids", []),
             "position_source": manifest.get("position_source", "emitted_step_estimate"),
+            "filtering": manifest.get("filtering"),
             "adc_reference_V": manifest.get("adc_reference_V"), "adc_bits": manifest.get("adc_bits")}
 
 
@@ -120,6 +123,8 @@ def read_run_data(directory: Path, start_s: float | None = None, end_s: float | 
     """
     directory = Path(directory).expanduser().resolve()
     manifest = _manifest(directory)
+    series = SERIES + FILTERED_SERIES if manifest.get("filtering", {}).get("enabled") else SERIES
+    all_series_mask = (1 << len(series)) - 1
     start_s = finite(start_s, "Review start time") if start_s is not None else None
     end_s = finite(end_s, "Review end time") if end_s is not None else None
     limit = finite(max_points, "Preview point limit", 100, 5000)
@@ -151,9 +156,9 @@ def read_run_data(directory: Path, start_s: float | None = None, end_s: float | 
         result["warnings"].append("No device-anchored elapsed time is available; raw CSV data remain accessible.")
         return result
     # Each bucket retains first/last plus min/max for four plotted series.
-    bucket_count = max(1, limit // (2 + 2 * len(SERIES)))
+    bucket_count = max(1, limit // (2 + 2 * len(series)))
     buckets: dict[int, dict[str, Any]] = {}
-    gaps = [0] * len(SERIES)
+    gaps = [0] * len(series)
     previous: dict[str, Any] | None = None
     missing_events = 0
     for order, row in enumerate(_rows(directory, manifest)):
@@ -169,15 +174,15 @@ def read_run_data(directory: Path, start_s: float | None = None, end_s: float | 
             if discontinuity:
                 gaps = [gap + 1 for gap in gaps]
                 missing_events += 1
-        for index, key in enumerate(SERIES):
+        for index, key in enumerate(series):
             if point[key] is None:
                 gaps[index] += 1
         point["_order"], point["_gaps"] = order, tuple(gaps)
         result["selected_rows"] += 1
         index = min(bucket_count - 1, max(0, int((elapsed - lo) / (hi - lo) * bucket_count))) if hi > lo else 0
-        bucket = buckets.setdefault(index, {"first": point, "last": point, "minimum": [None] * len(SERIES), "maximum": [None] * len(SERIES)})
+        bucket = buckets.setdefault(index, {"first": point, "last": point, "minimum": [None] * len(series), "maximum": [None] * len(series)})
         bucket["last"] = point
-        for series_index, key in enumerate(SERIES):
+        for series_index, key in enumerate(series):
             value = point[key]
             if value is None:
                 continue
@@ -195,7 +200,7 @@ def read_run_data(directory: Path, start_s: float | None = None, end_s: float | 
     for point in sorted(retained.values(), key=lambda point: point["_order"]):
         counts = point.pop("_gaps")
         point.pop("_order")
-        mask = ALL_SERIES_MASK if prior_counts is None else sum(1 << index for index, (before, after) in enumerate(zip(prior_counts, counts)) if before != after)
+        mask = all_series_mask if prior_counts is None else sum(1 << index for index, (before, after) in enumerate(zip(prior_counts, counts)) if before != after)
         point["series_break_mask"] = mask
         point["break_before"] = bool(mask)
         prior_counts = counts
@@ -253,7 +258,7 @@ def _validated_png(data_url: str) -> bytes:
 
 def save_plot(directory: Path, data_url: str, plot_type: str = "force_time",
               start_s: float | None = None, end_s: float | None = None,
-              expected_run_uuid: str | None = None) -> dict[str, Any]:
+              expected_run_uuid: str | None = None, signal: str = "raw") -> dict[str, Any]:
     """Write a new derived PNG and provenance beside one known source run, never overwrite."""
     directory = Path(directory).expanduser().resolve()
     manifest = _manifest(directory)
@@ -261,6 +266,10 @@ def save_plot(directory: Path, data_url: str, plot_type: str = "force_time",
         raise ValidationError("The plot source identity differs from the selected run; reload its measurements")
     if plot_type not in PLOT_TYPES:
         raise ValidationError("Choose force/time or force/estimated-distance plot")
+    if signal not in {"raw", "filtered"}:
+        raise ValidationError("Choose raw or filtered force for the plot")
+    if signal == "filtered" and not (manifest.get("filtering") or {}).get("enabled"):
+        raise ValidationError("This older run has no recorded filtered measurements")
     start_s = finite(start_s, "Plot start time") if start_s is not None else None
     end_s = finite(end_s, "Plot end time") if end_s is not None else None
     if start_s is not None and end_s is not None and start_s > end_s:
@@ -273,6 +282,7 @@ def save_plot(directory: Path, data_url: str, plot_type: str = "force_time",
         os.fsync(stream.fileno())
     metadata = {"source_run": str(directory), "run_uuid": manifest.get("run_uuid"),
                 "plot_type": plot_type, "start_s": start_s, "end_s": end_s,
+                "signal": signal, "filtering": manifest.get("filtering") if signal == "filtered" else None,
                 "position_source": "emitted_step_estimate", "exported_utc": utc_now(),
             "note": "Derived display image; full-resolution measurement CSV is unchanged"}
     atomic_json(destination.with_suffix(".png.metadata.json"), metadata)

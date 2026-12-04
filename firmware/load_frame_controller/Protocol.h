@@ -11,11 +11,11 @@ constexpr size_t HEADER_BYTES = 12;
 constexpr size_t MAX_PAYLOAD_BYTES = MAX_PACKET_BYTES - HEADER_BYTES - 2;
 constexpr size_t MAX_WIRE_BYTES = MAX_PACKET_BYTES + 2;
 
-enum MessageType : uint8_t { COMMAND = 1, ACK = 2, ERROR = 3, DATA = 4, EVENT = 5, STATUS = 6 };
+enum MessageType : uint8_t { COMMAND = 1, ACK = 2, ERROR = 3, DATA = 4, EVENT = 5, STATUS = 6, DATA_BATCH = 7, DATA_DELTA = 8 };
 enum Opcode : uint8_t {
     HELLO = 1, GET_CAPABILITIES = 2, GET_STATE = 3, HEARTBEAT = 4,
     SET_AXIS = 10, REFERENCE = 11, ZERO = 12, SET_CALIBRATION = 13,
-    SET_FORCE_LIMIT = 14, SET_ACQUISITION = 15, SET_RECIPE = 16,
+    SET_FORCE_LIMIT = 14, SET_ACQUISITION = 15, SET_RECIPE = 16, SET_TEST = 17,
     ENABLE = 20, DISABLE = 21, MOVE = 22, JOG = 23, JOG_STOP = 24, TARE = 25,
     ARM = 30, RUN_START = 31, RUN_STOP = 32, STOP_ALL = 33, RESET_FAULT = 34,
     ACQ_START = 35, ACQ_STOP = 36
@@ -31,7 +31,8 @@ enum FaultBits : uint16_t {
     FAULT_ESTOP = 1, FAULT_AXIS1_MIN = 2, FAULT_AXIS1_MAX = 4,
     FAULT_AXIS2_MIN = 8, FAULT_AXIS2_MAX = 16, FAULT_OVERFORCE = 32,
     FAULT_SENSOR = 64, FAULT_HOST_TIMEOUT = 128, FAULT_ACQ_OVERRUN = 256,
-    FAULT_INTERNAL = 512, FAULT_CONFIGURATION = 1024
+    FAULT_INTERNAL = 512, FAULT_CONFIGURATION = 1024,
+    FAULT_FORCE_TRACKING = 4096, FAULT_FORCE_TRAVEL = 8192
 };
 enum QualityBits : uint16_t {
     VALID_CELL1 = 1, VALID_CELL2 = 2, CLIPPED_CELL1 = 4, CLIPPED_CELL2 = 8,
@@ -47,6 +48,17 @@ struct Packet {
     uint32_t id;
     uint16_t length;
     uint8_t payload[MAX_PAYLOAD_BYTES];
+};
+
+/** Lossless batches: one full 39-byte scan, then 12-byte bounded differences. */
+struct DeltaBatch {
+    Packet packet;
+    uint8_t previous[39];
+    DeltaBatch() : packet{}, previous{} {}
+    uint8_t count() const { return packet.length ? packet.payload[0] : 0; }
+    void clear() { packet.length = 0; }
+    /** False means flush the current batch first; no input is consumed. */
+    bool append(const uint8_t *sample, size_t length);
 };
 
 /** Fixed-buffer little-endian reader. Failed reads set ok false and return zero. */

@@ -82,7 +82,7 @@ function number(id, label, min = -Infinity, max = Infinity) {
   if (!valid) { const error = new Error(`${label} must be a number${Number.isFinite(min) && Number.isFinite(max) ? ` between ${min} and ${max}` : ''}.`); error.field = id; throw error; }
   return value;
 }
-function format(value, digits = 3) { return value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(digits); }
+function format(value, digits = 3) { return value == null || !Number.isFinite(Number(value)) ? '—' : (Math.abs(Number(value)) < .5 * 10 ** -digits ? 0 : Number(value)).toFixed(digits); }
 function compact(value) { return value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString(undefined, {maximumFractionDigits: 4}); }
 function clock(value) {
   const total = Math.max(0, Math.floor(Number(value) || 0));
@@ -100,7 +100,7 @@ async function request(path, body, timeout = 4000) {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(API + path, {method: body ? 'POST' : 'GET',
-      headers: {Authorization: `Bearer ${token}`, ...(body ? {'Content-Type': 'application/json'} : {})},
+      headers: {Authorization: `Bearer ${token}`, 'X-LoadFrame-Plot': $('page-run').hidden ? 'none' : 'display', ...(body ? {'Content-Type': 'application/json'} : {})},
       body: body ? JSON.stringify(body) : undefined, signal: controller.signal, cache: 'no-store'});
     const result = await response.json();
     if (result.state) updateState(result.state);
@@ -113,7 +113,7 @@ async function request(path, body, timeout = 4000) {
 }
 async function command(action, parameters = {}, success = '') {
   try {
-    const result = await request('command', {action, ...parameters}, action === 'start' ? 120000 : action === 'unloaded_step' ? 15000 : ['connect', 'disconnect', 'set_adc_reference'].includes(action) ? 15000 : 4000);
+    const result = await request('command', {action, ...parameters}, action === 'start' ? 120000 : action === 'unloaded_step' ? 15000 : ['connect', 'disconnect', 'set_adc_reference', 'calibration_reset_defaults'].includes(action) ? 15000 : 4000);
     if (success) note(success);
     return result.result === undefined ? result : result.result;
   } catch (error) { note(error.message, true); throw error; }
@@ -331,6 +331,7 @@ async function confirmSetup(label, always = false) {
   return confirmAction(label, 'This setup change disables both motor drivers and clears their physical references. Support the fixture as required before continuing. Set both physical references again afterward. Distance zero and force tare are separate operations.', 'Continue with setup');
 }
 function draftProblems() {
+  if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') return window.TestSetupUI.problems();
   const errors = [];
   let proposed;
   try { proposed = recipe(true); } catch (error) { return [{fields: error.field ? [error.field] : [], message: error.message}]; }
@@ -350,10 +351,12 @@ function draftProblems() {
 }
 function renderDraftStatus() {
   const errors = draftProblems(), state = activity();
+  document.querySelectorAll('.specimen-test-fields input,.specimen-test-fields select').forEach(element => { element.classList.remove('invalid'); delete element.dataset.draftInvalid; });
   for (const id of [1, 2].flatMap(n => [`axis-${n}-center`, `axis-${n}-amplitude`, `axis-${n}-frequency`, `force-min-${n}`, `force-max-${n}`])) { $(id)?.classList.remove('invalid'); if ($(id)) delete $(id).dataset.draftInvalid; }
   for (const error of errors) for (const id of error.fields || []) if ($(id)) { $(id).dataset.draftInvalid = 'true'; $(id).classList.add('invalid'); }
   $('draft-errors').replaceChildren(); errors.forEach(error => { const p = document.createElement('p'); p.textContent = error.message; $('draft-errors').append(p); }); $('draft-errors').hidden = !errors.length;
-  const checks = (machine?.readiness || []).filter(item => item.code !== 'recipe').map(item => item.code === 'connection' && !uiAvailable ? {...item, ready: false, message: 'Application connection lost; controller status is unknown'} : item);
+  const checks = (machine?.readiness || []).filter(item => item.code !== 'recipe' && (item.code !== 'test_setup' || $('test-control-mode').value === machine?.recipe?.control_mode)).map(item => item.code === 'connection' && !uiAvailable ? {...item, ready: false, message: 'Application connection lost; controller status is unknown'} : item);
+  if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') checks.push(...window.TestSetupUI.checks());
   checks.push({ready: !errors.length, message: errors.length ? 'Correct the highlighted next-test settings' : 'Next-test motion and force limits are valid'});
   renderChecklist('readiness', checks);
   $('start-test').disabled = !state.connected || state.moving || !checks.every(item => item.ready);
@@ -365,12 +368,14 @@ function renderDraftStatus() {
     const proposed = recipe(), calibrations = machine?.calibrations || [];
     text('start-summary', `Before Start: ${clock(proposed.duration_s)} · ${proposed.rate_hz} samples/s per cell · ` + proposed.axes.map((axis, i) => axis.enabled ? `A${i + 1} ${compact(axis.center_mm - axis.amplitude_mm)} to ${compact(axis.center_mm + axis.amplitude_mm)} mm at ${compact(axis.frequency_hz)} Hz` : `A${i + 1} held`).join(' · ') + ` · Untared force limits: ${proposed.force_min_N.map((v, i) => `cell ${i + 1} ${compact(v)} to ${compact(proposed.force_max_N[i])} N`).join('; ')}. Calibrations: ${calibrations.map((cal, i) => `cell ${i + 1} ${cal?.calibration_id ? cal.calibration_id.slice(0, 10) : 'not saved'}`).join(', ')}. Results: ${$('output-dir').value.trim() || machine?.output_dir || 'default results folder'}.`);
   } catch (_) { text('start-summary', 'Complete the highlighted settings before starting.'); }
+  if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') window.TestSetupUI.summary();
 }
 function zeroMm(index) {
   const zeros = machine?.zeros_steps || machine?.machine?.zeros_steps || [0, 0];
   return (Number(zeros[index]) || 0) / (Number(config(index).steps_per_mm) || 400);
 }
 function recipe(fromMachineCoordinates = false) {
+  if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') return window.TestSetupUI.recipe(fromMachineCoordinates);
   const mode = $('sync-mode').value === 'opposite_phase' ? 'opposite' : $('sync-mode').value;
   const phase = mode === 'in_phase' ? 0 : mode === 'opposite' ? 180 : number('relative-phase', 'Phase', 0, 360);
   const axes = [1, 2].map(axis => ({enabled: $(`axis-${axis}-enabled`).checked,
@@ -387,8 +392,11 @@ function recipe(fromMachineCoordinates = false) {
     force_min_N: [1, 2].map(i => $(`force-min-${i}`) ? number(`force-min-${i}`, 'Minimum force') : limits.force_min_N?.[i - 1] ?? -100),
     force_max_N: [1, 2].map(i => $(`force-max-${i}`) ? number(`force-max-${i}`, 'Maximum force') : limits.force_max_N?.[i - 1] ?? 100)};
 }
-function loadRecipe(value) {
+function loadRecipe(value, {restoring = false} = {}) {
   if (!value?.axes) return;
+  const storedMode = localStorage.getItem('loadFrameTestMode');
+  $('test-control-mode').value = restoring && (!value.control_mode || value.control_mode === 'position_sine') ? (storedMode || 'displacement_cycle') : value.control_mode || 'position_sine';
+  if (window.TestSetupUI) window.TestSetupUI.load(value);
   $('sync-mode').value = value.sync_mode === 'opposite' ? 'opposite_phase' : value.sync_mode;
   $('relative-phase').value = value.axes[1].phase_deg || 0;
   value.axes.forEach((axis, index) => {
@@ -404,6 +412,7 @@ function loadRecipe(value) {
   recipeDirty = false; updatePreview();
 }
 function updatePreview() {
+  if (window.TestSetupUI) window.TestSetupUI.visibility();
   const mode = $('sync-mode').value;
   $('relative-phase').disabled = mode !== 'custom';
   $('phase-row').hidden = mode === 'independent';
@@ -413,6 +422,7 @@ function updatePreview() {
   if (mode !== 'independent') $('axis-2-frequency').value = $('axis-1-frequency').value;
   try {
     const value = recipe(), phase = value.axes[1].phase_deg;
+    if (value.control_mode && value.control_mode !== 'position_sine') { window.TestSetupUI.explain(value); renderDraftStatus(); drawPreview(); return; }
     value.axes.forEach((axis, index) => {
       text(`axis-${index + 1}-detail`, `${compact(2 * axis.amplitude_mm)} mm peak-to-peak · ${compact(1 / axis.frequency_hz)} s / cycle · ${compact(axis.center_mm - axis.amplitude_mm)} to ${compact(axis.center_mm + axis.amplitude_mm)} mm`);
     });
@@ -420,7 +430,7 @@ function updatePreview() {
     let message = value.axes.map((axis, i) => axis.enabled ? `Actuator ${i + 1}: ${compact(axis.amplitude_mm)} mm either side of ${compact(axis.center_mm)} mm, ${compact(axis.frequency_hz)} cycles per second.` : `Actuator ${i + 1} is not included.`).join(' ');
     message += mode === 'independent' ? ' Independent frequencies: the cycle relationship changes over time.' : phase === 0 ? ' Both commanded waveforms have the same cycle timing.' : phase === 180 ? ' Actuator 2 is half a cycle ahead of actuator 1.' : ` Actuator 2 leads by ${compact(phase)}°.`;
     text('motion-explanation', message);
-    const scans = Math.ceil(value.duration_s * value.rate_hz), gigabytes = scans * 500 / 1e9;
+    const scans = Math.ceil(value.duration_s * value.rate_hz), gigabytes = scans * 1000 / 1e9;
     text('run-estimate', `${clock(value.duration_s)} duration · ${scans.toLocaleString()} two-channel scans · reserve approximately ${gigabytes.toFixed(2)} GB plus free-space margin. Full-rate CSV saving is automatic.`);
   } catch (error) { text('motion-explanation', error.message); }
   renderDraftStatus();
@@ -429,7 +439,7 @@ function updatePreview() {
 ['sync-mode', 'relative-phase', 'duration-value', 'duration-unit', 'sample-rate', 'output-dir', ...[1, 2].flatMap(i => [`axis-${i}-enabled`, `force-min-${i}`, `force-max-${i}`, ...FIELDS.map(f => `axis-${i}-${f}`)])].forEach(id => {
   $(id).addEventListener('input', () => { recipeDirty = true; updatePreview(); });
 });
-$('reset-recipe').addEventListener('click', () => loadRecipe({duration_s: 60, rate_hz: 100, sync_mode: 'opposite', axes: [{enabled: true, center_mm: zeroMm(0), amplitude_mm: 1, frequency_hz: 0.5, phase_deg: 0}, {enabled: true, center_mm: zeroMm(1), amplitude_mm: 1, frequency_hz: 0.5, phase_deg: 180}]}));
+$('reset-recipe').addEventListener('click', () => { if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') { window.TestSetupUI.reset(); return; } loadRecipe({duration_s: 60, rate_hz: 100, sync_mode: 'opposite', axes: [{enabled: true, center_mm: zeroMm(0), amplitude_mm: 1, frequency_hz: 0.5, phase_deg: 0}, {enabled: true, center_mm: zeroMm(1), amplitude_mm: 1, frequency_hz: 0.5, phase_deg: 180}]}); });
 $('preview-time').addEventListener('input', () => { previewPlaying = false; text('preview-play', '▶ Play preview'); previewFraction = Number($('preview-time').value) / 1000; drawPreview(); });
 $('preview-play').addEventListener('click', () => {
   previewPlaying = !previewPlaying; text('preview-play', previewPlaying ? 'Ⅱ Pause preview' : '▶ Play preview');
@@ -456,6 +466,7 @@ function line(ctx, x1, y1, x2, y2, color = '#dbe5eb', dash = []) { ctx.beginPath
 function label(ctx, value, x, y, color = '#607381', align = 'left') { ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(value, x, y); }
 function waveform(axis, time) { return axis.center_mm + axis.amplitude_mm * Math.sin(2 * Math.PI * ((time * axis.frequency_hz + axis.phase_deg / 360) % 1)); }
 function drawPreview() {
+  if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') { window.TestSetupUI.draw(); return; }
   const target = canvasContext('motion-preview'); if (!target) return;
   const {ctx, width: w, height: h} = target;
   let value; try { value = recipe(); } catch (_) { label(ctx, 'Enter valid motion settings to see a preview.', w / 2, h / 2, '#607381', 'center'); return; }
@@ -511,7 +522,7 @@ function drawSeries(id, rows, keys, unit, targets = false) {
   for (let i = 0; i <= 4; i++) { const t = start + (end - start) * i / 4; label(ctx, `${format(t, 1)} s`, x(t), bottom + 19, '#6d808d', i === 0 ? 'left' : i === 4 ? 'right' : 'center'); }
   label(ctx, unit, 6, 13); ctx.save(); ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip();
   keys.forEach((key, index) => {
-    ctx.beginPath(); ctx.strokeStyle = COLORS[index % 2]; ctx.lineWidth = index < 2 ? 1.8 : 1.2; ctx.setLineDash(index > 1 ? [5, 4] : []); let connected = false;
+    ctx.beginPath(); ctx.strokeStyle = COLORS[index % 2]; ctx.lineWidth = index < 2 ? 1.8 : 1.2; ctx.setLineDash(key.includes('_target_') ? [10, 3, 2, 3] : index > 1 ? [5, 4] : []); let connected = false;
     for (const row of points) { const v = row[key]; if (v == null || !Number.isFinite(Number(v))) { connected = false; continue; } const px = x(timeOf(row)), py = y(Number(v)); if (!connected) ctx.moveTo(px, py); else ctx.lineTo(px, py); connected = true; }
     ctx.stroke(); ctx.setLineDash([]);
   }); ctx.restore();
@@ -532,7 +543,10 @@ function drawCalibration() {
 function drawAll() {
   drawPreview(); drawCalibration();
   const rows = machine?.plot || [];
-  drawSeries('live-force-chart', rows, ['cell1_net_force_N', 'cell2_net_force_N'], 'N');
+  const view = $('force-signal-view').value;
+  const keys = view === 'raw' ? ['cell1_net_force_N', 'cell2_net_force_N'] : ['cell1_filtered_net_force_N', 'cell2_filtered_net_force_N', ...(view === 'both' ? ['cell1_net_force_N', 'cell2_net_force_N'] : [])];
+  if (machine?.recipe?.control_mode === 'force_cycle') keys.push('cell1_target_net_force_N', 'cell2_target_net_force_N');
+  drawSeries('live-force-chart', rows, keys, 'N', machine?.recipe?.control_mode === 'force_cycle');
   drawSeries('live-position-chart', rows, ['axis1_position_est_mm', 'axis2_position_est_mm', 'axis1_target_mm', 'axis2_target_mm'], 'mm', true);
 }
 window.addEventListener('resize', drawAll);
@@ -544,8 +558,16 @@ function selectedCalibration() {
 function renderCalibration() {
   const channel = Number($('cal-channel').value), cal = selectedCalibration(), latest = machine?.latest || {}, points = cal?.points || [];
   const active = machine?.calibrations?.[channel - 1], draft = machine?.calibration_drafts?.[channel - 1], busy = !activity().connected || activity().moving;
-  text('cal-live-voltage', `${format(latest[`cell${channel}_voltage_V`], 4)} V`);
-  text('cal-live-force', `${format(latest[`cell${channel}_force_N`], 3)} N`);
+  const average = machine?.stability?.[channel - 1]?.voltage_V;
+  text('cal-live-voltage', `${format(average, 4)} V`);
+  text('cal-live-force', `${format(average != null && active?.slope_N_per_V != null ? active.slope_N_per_V * average + active.intercept_N : null, 3)} N`);
+  text('cal-raw-readout', `Raw input: ${format(latest[`cell${channel}_voltage_V`], 4)} V · saved unchanged. Calibration readout averages the recent window.`);
+  text('cal-data-path', machine?.capture?.data_path || `Raw + averaged captures: ${machine?.calibration_capture_dir || 'Documents/LoadFrameRuns/CalibrationCaptures'}`);
+  const gain = active?.slope_N_per_V, zeroV = gain ? -active.intercept_N / gain : null;
+  text('cal-conversion-summary', `Cell ${channel}: ${active?.source === 'nominal' ? 'NOMINAL / unverified' : active?.ready ? 'Verified measured calibration' : 'No verified conversion'} · gain ${format(gain == null ? null : gain / 4.4482216152605, 3)} lbf/V · zero-force voltage ${format(zeroV, 4)} V · display tare ${format((machine?.tares_N?.[channel - 1] ?? 0) / 4.4482216152605, 3)} lbf. Calibration input is before tare.`);
+  text('cal-reset-backup', machine?.calibration_reset_backup ? `Previous settings backed up: ${machine.calibration_reset_backup}` : '');
+  disabled($('cal-reset-defaults'), busy || !!machine?.machine?.enabled || !!machine?.capture?.active || !!machine?.manual_steps?.enabled);
+  disabled($('cal-clear-tares'), busy || !!machine?.capture?.active);
   $('sim-cal-controls').hidden = !machine?.connection?.simulated;
   text('cal-active', active?.source === 'nominal' ? 'Nominal preset · not independently verified' : active?.calibration_id ? `${active.simulated ? 'Simulation · ' : ''}Active ID ${active.calibration_id.slice(0, 12)}` : 'No active verified calibration');
   text('cal-working-state', draft ? 'Editing a draft. Live force and tests keep using the active calibration until Save & activate.' : 'Showing the active calibration. Begin a new draft or correct a copy to make changes.');
@@ -556,7 +578,7 @@ function renderCalibration() {
     points.forEach((point, index) => {
       const row = document.createElement('tr'); row.classList.toggle('excluded-point', point.included === false);
       const residual = cal?.slope_N_per_V == null ? null : cal.slope_N_per_V * point.voltage_V + cal.intercept_N - point.force_N;
-      [point.mass_kg == null ? `${compact(point.force_N)} N` : `${compact(point.mass_kg)} kg`, format(point.force_N, 4), format(point.voltage_V, 5), format(point.voltage_std_V, 5), point.count ?? '—', format(residual, 4)].forEach(value => { const td = document.createElement('td'); td.textContent = value; row.append(td); });
+      [point.mass_kg == null ? `${compact(point.force_N)} N` : `${compact(point.mass_kg)} kg`, format(point.force_N, 4), format(point.voltage_V, 5), `${format(point.voltage_std_V, 5)} / ${format(point.filtering?.raw_voltage_std_V ?? point.voltage_std_V, 5)}`, point.count ?? '—', format(residual, 4)].forEach(value => { const td = document.createElement('td'); td.textContent = value; row.append(td); });
       const actions = document.createElement('td'); actions.className = 'point-actions';
       if (draft) {
         for (const [operation, title] of [['edit', 'Edit load'], ['recapture', 'Recapture'], [point.included === false ? 'include' : 'exclude', point.included === false ? 'Include' : 'Exclude'], ['delete', 'Remove']]) {
@@ -574,7 +596,7 @@ function renderCalibration() {
   else if (capture?.status === 'complete') text('cal-progress', capture.result?.passed ? 'Independent check passed. Save and activate this calibration.' : 'Stable reading captured. Apply the next known load, or calculate the fit.');
   else if (capture?.message) text('cal-progress', capture.message);
   const stable = machine?.stability?.[channel - 1];
-  text('cal-stability', stable ? `${stable.stable ? '✓ Stable reading' : 'Allow the load to settle'} · standard deviation ${format(stable.std_voltage_V, 5)} V · ${stable.count || 0} recent readings` : 'Waiting for a fresh voltage window.');
+  text('cal-stability', stable ? `${stable.stable ? '✓ Stable averaged reading' : 'Allow the load to settle'} · averaged σ ${format(stable.std_voltage_V, 5)} V · raw σ ${format(stable.raw_std_voltage_V, 5)} V · ${stable.averaging_ms || 100} ms blocks · ${stable.count || 0} raw readings` : 'Waiting for a fresh voltage window.');
   $('cal-stability').classList.toggle('stable', !!stable?.stable);
   if (cal?.source === 'nominal') {
     text('cal-fit-summary', 'Nominal conversion: force (lbf) = 120 × (voltage − 2.5). Negative = tension; positive = compression. No weights have been captured or independently verified for this preset.');
@@ -653,6 +675,25 @@ function pointAction(channel, index, operation) {
   });
   $('cal-point-accept').addEventListener('click', apply); $('cal-point-cancel').addEventListener('click', finish); dialog.addEventListener('cancel', cancel); dialog.showModal();
 }
+function renderFilterStatus(value) {
+  const mode = $('force-signal-view').value, filtered = mode !== 'raw';
+  $('filter-info').hidden = !value.connection?.connected;
+  $('filter-info').classList.toggle('raw-view', !filtered);
+  text('filter-label', filtered ? 'FILTERED force · 25 Hz · 2nd order low-pass' : 'RAW force · filtering bypassed for display');
+  text('filter-description', `Raw + filtered data are both saved in ${value.output_dir}/<test>/samples_*.csv. Filter settings: metadata.json. Protection uses raw force.`);
+  text('force-view-explanation', mode === 'both' ? 'Solid: 25 Hz filtered · dashed: raw. Both are saved with each test.' : filtered ? `25 Hz filtered force · phase delay at 10 Hz: approximately ${Number(value.filtering?.response_10hz?.equivalent_delay_ms ?? 7.55).toFixed(2)} ms at ${value.filtering?.sample_rate_hz ?? 100} Hz sampling. Raw and filtered measurements are saved together.` : 'RAW force · unfiltered. Filtered measurements are also saved with each test.');
+  if (value.recipe?.control_mode === 'force_cycle') text('force-view-explanation', $('force-view-explanation').textContent + ' Dash-dot lines: requested net load targets. The local controller uses its separate 20 Hz feedback filter.');
+}
+$('force-signal-view').addEventListener('change', () => { if (machine) updateState(machine); });
+$('cal-open-data').addEventListener('click', safeAction(async () => { await command('open_calibration_folder'); }));
+$('cal-clear-tares').addEventListener('click', safeAction(async () => { await command('clear_tare', {channel: 0}, 'Both force tares cleared. Readings now show force before tare.'); }));
+$('cal-reset-defaults').addEventListener('click', safeAction(async () => {
+  const simulated = !!machine?.connection?.simulated;
+  if (!await confirmAction('Restore default calibration for both cells?', simulated ? 'Back up both current profiles, discard drafts, clear force tares, and reconnect the virtual controller with its default profiles.' : 'Back up both profiles and drafts, clear force tares, then reconnect the Mega with the nominal 0 V = −300 lbf, 2.5 V = zero, 5 V = +300 lbf mapping. This clears controller position references. The nominal profile does not change the conditioner’s hardware voltage range.', 'Back up & restore defaults')) return;
+  await command('calibration_reset_defaults', {confirmed: true}, 'Default profiles restored; force tares cleared. Measured calibrations were backed up.');
+  $('force-signal-view').value = 'filtered'; recapturePoint = null;
+  if (machine) updateState(machine);
+}));
 function renderLoadWarnings(value) {
   const connected = !!value.connection?.connected, monitor = value.load_warnings || {}, cells = monitor.cells || [];
   const problems = cells.filter(cell => cell.status !== 'normal');
@@ -665,8 +706,8 @@ function renderLoadWarnings(value) {
     if (cell.status === 'saturated') return `${label}: voltage at ADC limit · load magnitude unavailable; check load and conditioner`;
     return `${label}: fresh valid force unavailable · 200 lbf warning cannot be evaluated`;
   }).join(' | ') + (overload ? '. Warning uses force before tare. Force stop limits are configured separately.' : ''));
-  $('load-monitor-summary').hidden = !connected;
-  text('load-monitor-summary', cells.map(cell => `Cell ${cell.channel}: ${format(cell.force_lbf, 1)} lbf${cell.force_lbf == null ? '' : ` ${cell.direction}`}${cell.nominal ? ' · nominal / unverified' : ''}`).join(' | ') + ' · before tare · warning above ±200 lbf');
+  $('load-monitor-summary').hidden = !connected || !!problems.length;
+  text('load-monitor-summary', cells.map(cell => `Cell ${cell.channel}: ${format(cell.force_lbf, 1)} lbf${cell.force_lbf == null ? '' : ` ${cell.direction}`}${cell.nominal ? ' · nominal / unverified' : ''}`).join(' | ') + ' · RAW before tare · warning above ±200 lbf');
   const table = $('nominal-reference-rows');
   if (!table.children.length) {
     for (const point of value.load_cell_defaults?.reference_table || []) {
@@ -685,6 +726,7 @@ function updateState(value) {
   const phase = machineState === 'MANUAL' ? 'Manual positioning' : !value.phase || /^(Connected\/Disarmed|Disconnected)$/.test(value.phase) ? machineState : value.phase;
   const connected = !!connection.connected, simulated = !!connection.simulated;
   renderLoadWarnings(value);
+  renderFilterStatus(value);
   if (connected && $('device-mode').value !== (simulated ? 'simulation' : 'serial')) $('device-mode').value = simulated ? 'simulation' : 'serial';
   $('connection-pill').classList.toggle('connected', connected); $('connection-pill').classList.toggle('simulated', connected && simulated);
   text('connection-label', connected ? simulated ? 'SIMULATION · virtual frame' : `Arduino Mega · ${connection.port || 'connected'}` : 'Frame disconnected');
@@ -695,11 +737,12 @@ function updateState(value) {
     const referenced = connected && !value.mechanical_setup_required && !!(Number(status.reference_mask) & (1 << (i - 1)));
     text(`position-${i}`, referenced ? format(latest[`axis${i}_position_est_mm`], 3) : '—');
     text(`position-reference-${i}`, !connected ? 'Connect the controller to read position.' : referenced ? 'Physical reference established · position estimated from motor steps.' : `Not referenced · controller counter ${Number(status[`position${i}_steps`] ?? 0).toLocaleString()} steps. Establish the known physical position in Machine setup.`);
-    text(`position-force-${i}`, `${format(latest[`cell${i}_net_force_N`], 3)} N`);
-    text(`live-force-${i}`, `${format(latest[`cell${i}_net_force_N`], 3)} N`);
-    text(`live-voltage-${i}`, `${format(latest[`cell${i}_voltage_V`], 4)} V`);
-    const lbf = latest[`cell${i}_net_force_lbf`], nominal = value.calibrations?.[i - 1]?.source === 'nominal';
-    const description = `${format(lbf, 2)} lbf · ${lbf == null ? 'unavailable' : lbf < 0 ? 'tension' : lbf > 0 ? 'compression' : 'zero'}${nominal ? ' · nominal' : ''}`;
+    text(`position-force-${i}`, `${format(latest[`cell${i}_${$('force-signal-view').value === 'raw' ? '' : 'filtered_'}net_force_N`], 3)} N`);
+    text(`live-force-${i}`, `${format(latest[`cell${i}_${$('force-signal-view').value === 'raw' ? '' : 'filtered_'}net_force_N`], 3)} N`);
+    text(`live-voltage-${i}`, `Raw ${format(latest[`cell${i}_voltage_V`], 4)} V · filtered ${format(latest[`cell${i}_filtered_voltage_V`], 4)} V`);
+    const signal = $('force-signal-view').value === 'raw' ? '' : 'filtered_';
+    const lbf = latest[`cell${i}_${signal}net_force_lbf`], nominal = value.calibrations?.[i - 1]?.source === 'nominal';
+    const description = `${format(lbf, 2)} lbf · ${lbf == null ? 'unavailable' : lbf < 0 ? 'tension' : lbf > 0 ? 'compression' : 'zero'}${nominal ? ' · nominal' : ''} · ${signal ? 'filtered 25 Hz' : 'RAW'}`;
     text(`position-force-lbf-${i}`, description); text(`live-force-lbf-${i}`, description);
   }
   const contactNames = ['Emergency-stop circuit · D22', 'Actuator 1 minimum limit · D23', 'Actuator 1 maximum limit · D24', 'Actuator 2 minimum limit · D25', 'Actuator 2 maximum limit · D26'];
@@ -719,7 +762,8 @@ function updateState(value) {
   disabled($('reset-fault'), resetBlocked);
   $('reset-fault').title = status.interlock_active_mask & 1 ? 'D22 is still open. Install/check the normally closed emergency-stop circuit before Reset.' : !connected ? 'Connect the controller first.' : '';
   document.querySelectorAll('.normal-stop').forEach(button => { button.disabled = !connected || !operation.moving; });
-  document.querySelectorAll('.zero-axis,#zero-both,#save-mechanics,#set-reference,.tare-cell').forEach(button => { disabled(button, !connected || operation.moving); });
+  document.querySelectorAll('.zero-axis,#zero-both,#save-mechanics,#set-reference').forEach(button => { disabled(button, !connected || operation.moving); });
+  document.querySelectorAll('.tare-cell').forEach(button => { const stable = !!value.stability?.[Number(button.dataset.channel) - 1]?.stable; disabled(button, !connected || operation.moving || !stable); button.title = stable ? 'Set the display tare from the recent stable averaged voltage' : 'Wait for a stable averaged reading before tare'; });
   connectionControls(); renderManualReadiness();
   const faulted = String(machineState).toLowerCase().includes('fault') || !!status.fault;
   if ($('stop-dialog').open) text('stop-dialog-state', !connected ? 'Connection unavailable. Device state is unknown.' : faulted ? 'Device reports motion inhibited. Reset is required before another operation.' : `Device state: ${machineState}`);
@@ -762,10 +806,10 @@ function updateState(value) {
   const rates = value.capabilities?.supported_rates_hz || connection.capabilities?.supported_rates_hz || value.capabilities?.supported_rates || value.supported_rates || [100];
   if (JSON.stringify(rates) !== $('sample-rate').dataset.rates) {
     const selectedRate = $('sample-rate').value; $('sample-rate').dataset.rates = JSON.stringify(rates); $('sample-rate').replaceChildren();
-    rates.forEach(rate => $('sample-rate').add(new Option(`${rate} Hz per load cell${simulated ? ' · simulation' : ''}`, rate))); $('sample-rate').value = rates.includes(Number(selectedRate)) ? selectedRate : String(rates[0]);
+    rates.forEach(rate => $('sample-rate').add(new Option(`${rate.toLocaleString()} Hz per load cell${rate > 100 ? ' · experimental' : ''}${simulated ? ' · simulation' : ''}`, rate))); $('sample-rate').value = rates.includes(Number(selectedRate)) ? selectedRate : String(rates[0]);
   }
   if (firstState) {
-    firstState = false; if (value.recipe) loadRecipe(value.recipe);
+    firstState = false; if (value.recipe) loadRecipe(value.recipe, {restoring: true});
     if (value.output_dir) $('output-dir').value = value.output_dir;
     [1, 2].forEach(i => {
       const c = config(i - 1); if (c.steps_per_mm) $(`machine-${i}-steps`).value = c.steps_per_mm;
@@ -778,7 +822,8 @@ function updateState(value) {
     if (!connected) showPage('settings');
     refreshPresets().catch(() => {});
   }
-  if (!$('adc-reference').dataset.dirty && document.activeElement !== $('adc-reference')) $('adc-reference').value = value.capabilities?.adc_reference_V ?? connection.capabilities?.adc_reference_V ?? 5;
+  if (!$('adc-reference').dataset.dirty && document.activeElement !== $('adc-reference')) $('adc-reference').value = Number(value.capabilities?.adc_reference_V ?? connection.capabilities?.adc_reference_V ?? 5).toFixed(3);
+  if (window.TestSetupUI) window.TestSetupUI.render();
   renderCalibration(); renderDraftStatus(); drawAll();
   window.dispatchEvent(new CustomEvent('loadframe:state', {detail: value}));
 }
@@ -812,7 +857,7 @@ $('connect-device').addEventListener('click', safeAction(async () => {
   connectionPending = {action: 'connect', mode, port}; connectionControls();
   try {
     await command('connect', {mode, port}, mode === 'simulation' ? 'Virtual load frame connected. All motion and loads are simulated.' : 'Arduino Mega connected.');
-    if (machine?.recipe) loadRecipe(machine.recipe);
+    if (machine?.recipe) loadRecipe(machine.recipe, {restoring: true});
     if (activity().faulted) { showPage('settings'); note('Arduino Mega connected. Motion is blocked; review the protection and machine status below.', true); }
     else showPage('test');
   } finally { connectionPending = null; if (machine) updateState(machine); else connectionControls(); }
@@ -915,6 +960,7 @@ window.addEventListener('pagehide', () => { stopAllJogs(); fetch(API + 'command'
 $('start-test').addEventListener('click', safeAction(async () => {
   $('start-test').disabled = true;
   const value = recipe(true); await command('configure', {recipe: value});
+  if (value.control_mode && value.control_mode !== 'position_sine' && !await confirmAction('Review and start test?', $('start-summary').textContent + (value.control_mode === 'force_cycle' ? '\nLoad feedback requires physical tuning. Begin at low load and frequency with the specified travel and speed bounds.' : ''), 'Start & record')) return;
   const parameters = {specimen: $('specimen').value.trim() || 'Load frame test', operator: $('operator').value.trim()};
   if ($('output-dir').value.trim()) parameters.output_dir = $('output-dir').value.trim();
   await command('start', parameters, 'Test start requested. Recording begins automatically.'); recipeDirty = false; showPage('run');
@@ -958,7 +1004,7 @@ $('cal-capture').addEventListener('click', safeAction(async () => {
 }));
 $('cal-fit').addEventListener('click', safeAction(() => command('calibration_fit', {channel: Number($('cal-channel').value), tolerance_N: number('cal-tolerance', 'Fit tolerance', .000001)}, 'Fit calculated. Apply a different check weight for independent verification.')));
 $('cal-verify').addEventListener('click', safeAction(() => command('calibration_verify', {channel: Number($('cal-channel').value), ...referenceLoad(), duration_s: number('cal-window', 'Capture duration', .5, 30), tolerance_N: number('cal-tolerance', 'Check tolerance', .000001)}, 'Independent check capture started.')));
-$('cal-save').addEventListener('click', safeAction(async () => { await command('calibration_save', {channel: Number($('cal-channel').value)}, 'Calibration saved and activated. A snapshot will accompany every test.'); await refreshSavedCalibrations(); }));
+$('cal-save').addEventListener('click', safeAction(async () => { await command('calibration_save', {channel: Number($('cal-channel').value)}, 'Calibration saved and activated. This cell’s previous force tare was cleared; tare again only after the reading has settled.'); await refreshSavedCalibrations(); }));
 
 async function refreshRuns() {
   const result = await command('list_runs'), runs = Array.isArray(result) ? result : result.runs || [];
@@ -1000,12 +1046,16 @@ $('export-csv').addEventListener('click', safeAction(async () => {
   const identity = ['run_id', 'session_id', 'sample_seq', 'device_time_us', 'elapsed_s', 'host_rx_utc'];
   const quality = ['machine_state', 'quality_flags'];
   const groups = {
-    forces: ['cell1_force_N', 'cell2_force_N', 'cell1_net_force_N', 'cell2_net_force_N'],
-    cell1: ['cell1_adc_raw', 'cell1_voltage_V', 'cell1_force_N', 'cell1_net_force_N', 'axis1_position_est_mm', 'axis1_target_steps'],
-    cell2: ['cell2_adc_raw', 'cell2_voltage_V', 'cell2_force_N', 'cell2_net_force_N', 'axis2_position_est_mm', 'axis2_target_steps'],
+    forces: ['cell1_force_N', 'cell2_force_N', 'cell1_net_force_N', 'cell2_net_force_N', 'cell1_force_lbf', 'cell2_force_lbf', 'cell1_net_force_lbf', 'cell2_net_force_lbf', 'cell1_over_200lbf', 'cell2_over_200lbf'],
+    cell1: ['cell1_adc_raw', 'cell1_voltage_V', 'cell1_force_N', 'cell1_net_force_N', 'cell1_force_lbf', 'cell1_net_force_lbf', 'cell1_over_200lbf', 'axis1_position_est_mm', 'axis1_target_steps'],
+    cell2: ['cell2_adc_raw', 'cell2_voltage_V', 'cell2_force_N', 'cell2_net_force_N', 'cell2_force_lbf', 'cell2_net_force_lbf', 'cell2_over_200lbf', 'axis2_position_est_mm', 'axis2_target_steps'],
+    filtered: ['cell1_filtered_voltage_V', 'cell2_filtered_voltage_V', 'cell1_filtered_force_N', 'cell2_filtered_force_N', 'cell1_filtered_net_force_N', 'cell2_filtered_net_force_N', 'cell1_filtered_force_lbf', 'cell2_filtered_force_lbf', 'cell1_filtered_net_force_lbf', 'cell2_filtered_net_force_lbf', 'cell1_filter_settled', 'cell2_filter_settled'],
     raw: ['cell1_adc_raw', 'cell2_adc_raw', 'cell1_voltage_V', 'cell2_voltage_V'],
     position: ['axis1_position_est_steps', 'axis2_position_est_steps', 'axis1_position_est_mm', 'axis2_position_est_mm', 'axis1_target_steps', 'axis2_target_steps']
   };
+  if (['forces', 'cell1', 'cell2'].includes(choice)) {
+    for (const i of choice === 'cell1' ? [1] : choice === 'cell2' ? [2] : [1, 2]) groups[choice].push(...['filtered_voltage_V', 'filtered_force_N', 'filtered_net_force_N', 'filtered_force_lbf', 'filtered_net_force_lbf', 'filter_settled'].map(key => `cell${i}_${key}`));
+  }
   if (groups[choice]) parameters.columns = [...identity, ...groups[choice], ...quality];
   text('export-status', 'Exporting selected data…'); const result = await command('export', parameters);
   if (result.job_id) { exportJob = result.job_id; $('export-csv').disabled = true; }
@@ -1022,7 +1072,7 @@ window.addEventListener('loadframe:history-interval', event => {
 $('export-start').removeAttribute('min'); $('export-end').removeAttribute('min');
 const channelLabel = document.createElement('label'); channelLabel.textContent = 'Channels to export';
 const channelSelect = document.createElement('select'); channelSelect.id = 'export-channels';
-for (const [value, name] of [['all', 'All recorded channels'], ['forces', 'Both load-cell forces'], ['cell1', 'Load cell / actuator 1'], ['cell2', 'Load cell / actuator 2'], ['raw', 'Raw ADC and voltages'], ['position', 'Estimated actuator positions and targets']]) channelSelect.add(new Option(name, value));
+for (const [value, name] of [['all', 'All recorded channels'], ['forces', 'Both load-cell forces'], ['cell1', 'Load cell / actuator 1'], ['cell2', 'Load cell / actuator 2'], ['raw', 'Raw ADC and voltages'], ['filtered', 'Filtered voltages and forces'], ['position', 'Estimated actuator positions and targets']]) channelSelect.add(new Option(name, value));
 channelLabel.append(channelSelect); $('export-resolution').closest('label').before(channelLabel);
 
 /* Routine path selection opens a native file dialog from this application. */
@@ -1039,7 +1089,7 @@ addBrowse('output-dir', 'directory'); addBrowse('export-path', 'csv');
 
 const faultBox = document.createElement('div'); faultBox.id = 'fault-guidance'; faultBox.className = 'fault-guidance'; faultBox.hidden = true; $('reset-fault').before(faultBox);
 const analogSetup = document.createElement('section'); analogSetup.className = 'analog-setup';
-analogSetup.innerHTML = '<hr><h2>Load-cell voltage inputs</h2><p class="small"><strong>Load cell 1 → A0 · Load cell 2 → A1</strong><br>Conditioned 0–5 V outputs; signal return to Mega GND according to the conditioner wiring. These are analog A0/A1, not digital D0/D1.</p><label>Measured ADC reference / AVcc <span class="unit">V · commissioning measurement</span><input id="adc-reference" type="number" min="0.1" max="5.5" step="0.001" value="5"></label><button class="secondary" id="apply-adc-reference">Apply measured reference</button><p class="small muted">A changed reference invalidates both force calibrations. Recalibrate before the next test.</p>';
+analogSetup.innerHTML = '<hr><h2>Load-cell voltage inputs</h2><p class="small"><strong>Load cell 1 → A0 · Load cell 2 → A1</strong><br>Conditioned 0–5 V outputs; signal return to Mega GND according to the conditioner wiring. These are analog A0/A1, not digital D0/D1.</p><label>Measured ADC reference / AVcc <span class="unit">V · commissioning measurement</span><input id="adc-reference" type="number" min="0.1" max="5.5" step="0.001" value="5"></label><button class="secondary" id="apply-adc-reference">Apply measured reference</button><p class="small muted">A changed reference invalidates both force calibrations. The measured value is saved for this controller. Remeasure after changing its power or USB arrangement, and recalibrate before the next test.</p>';
 $('device-description').after(analogSetup);
 $('adc-reference').addEventListener('input', () => { $('adc-reference').dataset.dirty = 'true'; });
 $('apply-adc-reference').addEventListener('click', safeAction(async () => {
@@ -1074,7 +1124,7 @@ $('cal-load-saved').addEventListener('click', safeAction(async () => {
   const identity = $('saved-calibration').value, cal = savedCalibrationList.find(item => item.calibration_id === identity);
   if (!cal) throw new Error('Select a verified calibration from the list.');
   if (!await confirmAction('Use selected calibration?', `Use calibration ${cal.calibration_id.slice(0, 12)} for ${cal.sensor_id} on load cell ${$('cal-channel').value}? Confirm that this identity matches the installed sensor and conditioner.`, 'Use this calibration')) return;
-  await command('calibration_load', {channel: Number($('cal-channel').value), calibration_id: identity, sensor_id: cal.sensor_id}, 'Verified calibration activated.');
+  await command('calibration_load', {channel: Number($('cal-channel').value), calibration_id: identity, sensor_id: cal.sensor_id}, 'Verified calibration activated. This cell’s previous force tare was cleared.');
 }));
 $('save-preset').addEventListener('click', safeAction(async () => {
   const name = $('preset-name').value.trim(); if (!name) throw new Error('Enter a name for these test settings.');

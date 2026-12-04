@@ -15,7 +15,7 @@ static volatile uint32_t clockLow = 0;
 static volatile uint32_t clockHigh = 0;
 
 uint64_t deviceTimeUsFromISR() {
-    return ((static_cast<uint64_t>(clockHigh) << 32) | clockLow) * PULSE_TICK_US;
+    return (static_cast<uint64_t>(clockHigh) << 32) | clockLow;
 }
 
 uint64_t deviceTimeUs() {
@@ -56,7 +56,9 @@ void servicePulseInterrupt() {
     // Falling edges first: previous STEP high lasts one timer tick.
     PORTH &= ~_BV(PH5);  // Mega D8.
     PORTB &= ~_BV(PB5);  // Mega D11.
-    if (++clockLow == 0) ++clockHigh;
+    const uint32_t previous = clockLow;
+    clockLow = previous + PULSE_TICK_US;
+    if (clockLow < previous) ++clockHigh;
     // The ISR and main loop must use the same NO/NC and enabled-input profile.
     uint8_t contacts = readActiveInterlocks();
     PulseOutput pulse = controllerCore.pulseTick(contacts);

@@ -27,6 +27,16 @@ motor motion was commanded. See [the upload record](verification/mega-upload-202
 | Axis 2 minimum limit | D25 | Normally open; closes to ground at minimum |
 | Axis 2 maximum limit | D26 | Normally open; closes to ground at maximum |
 
+The host's default for both conditioned inputs is **0 V = −300 lbf tension,
+2.5 V = zero, and 5 V = +300 lbf compression**. Set the physical conditioner
+offset to 2.5 V unloaded; the software cannot set that hardware output. The raw
+bridge specification is 2 mV/V at 300 lbf, or 20 mV at 10 V excitation, and
+requires conditioning to the intended 0–5 V range before the Mega input. Join
+the conditioner signal returns to Mega GND. Do not connect the 10 V excitation
+to an analog input. The GUI labels this conversion nominal until the actual
+measurement chain is calibrated and independently verified. It warns above
+±200 lbf before tare; configured force stop limits are separate.
+
 The user confirmed DM542T drivers with **common-cathode** signal wiring on
 2026-11-30: PUL−, DIR−, and ENA− share the signal return with Mega GND. Connect
 the table's STEP, DIR, and ENABLE outputs to PUL+, DIR+, and ENA+ respectively.

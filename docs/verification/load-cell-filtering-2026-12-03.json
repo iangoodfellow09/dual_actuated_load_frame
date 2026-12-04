@@ -1,0 +1,104 @@
+{
+  "checked_utc": "2026-12-03T23:45:28.416632+00:00",
+  "tests": {
+    "passed": 156,
+    "command": "PYTHONPATH=host:/tmp/loadframe-review-tools pytest -q tests/host tests/integration tests/ui/test_operator_ui.py",
+    "duration_s": 128.18,
+    "additional_ui_validation": "Calibration/export and filter-label tests exercised again; asynchronous capture test waits for completion instead of a fixed delay."
+  },
+  "actual_baseline_replay": {
+    "two_second_windows_accepted_per_channel": [
+      20,
+      20
+    ],
+    "total_windows_per_channel": [
+      20,
+      20
+    ],
+    "source": "load-cell-noise-2026-12-03-raw.csv",
+    "note": "Offline replay only; no known loads or calibration points applied to hardware"
+  },
+  "live_controller": {
+    "connected": true,
+    "simulated": false,
+    "state": "DISARMED",
+    "enabled": 0,
+    "overruns": 0,
+    "serial_rx_errors": 0,
+    "serial_tx_drops": 0
+  },
+  "filtering": {
+    "enabled": true,
+    "type": "Butterworth low-pass",
+    "order": 2,
+    "cutoff_hz": 25.0,
+    "sample_rate_hz": 100,
+    "implementation": "causal biquad, voltage filtered before force conversion",
+    "initialization": "first valid sample initializes steady state; 0.2 s settling flag",
+    "reset": "connection, ADC reference change, missing/reversed scan or invalid input",
+    "phase_note": "At 100 Hz sampling: 10 Hz amplitude gain 0.99447; phase -27.19 degrees (7.55 ms equivalent delay)",
+    "raw_columns": "cellN_adc_raw, cellN_voltage_V, cellN_force_N/lbf, cellN_net_force_N/lbf",
+    "filtered_columns": "cellN_filtered_voltage_V, cellN_filtered_force_N/lbf, cellN_filtered_net_force_N/lbf",
+    "raw_location": "samples_*.csv in each run folder; raw and filtered columns share sample_seq and device_time_us",
+    "protection_basis": "Unfiltered force before tare; filtering does not delay force-stop checks or 200 lbf warnings",
+    "calibration": {
+      "method": "nonoverlapping block averaging for static loads",
+      "window_ms": 100,
+      "reference_voltage": "mean of all raw samples in accepted capture window",
+      "stability": "standard deviation of block means plus first-to-last-half drift check",
+      "evidence": "raw counts, sample timestamps and averaged block voltages saved with each captured point"
+    }
+  },
+  "live_static_stability": [
+    {
+      "stable": true,
+      "count": 100,
+      "block_count": 10,
+      "voltage_V": 2.400928641251222,
+      "std_voltage_V": 0.003910407827129148,
+      "raw_std_voltage_V": 0.014029579893417587,
+      "drift_voltage_V": 9.775171065529165e-05,
+      "clipped": false,
+      "samples_per_block": 10,
+      "averaging_ms": 100,
+      "threshold_V": 0.01466275659824047,
+      "message": "Stable averaged voltage"
+    },
+    {
+      "stable": true,
+      "count": 100,
+      "block_count": 10,
+      "voltage_V": 2.517986314760508,
+      "std_voltage_V": 0.0029307405437300556,
+      "raw_std_voltage_V": 0.012722145299811506,
+      "drift_voltage_V": 0.002737047898338396,
+      "clipped": false,
+      "samples_per_block": 10,
+      "averaging_ms": 100,
+      "threshold_V": 0.01466275659824047,
+      "message": "Stable averaged voltage"
+    }
+  ],
+  "recent_live_noise_lbf": [
+    {
+      "channel": 1,
+      "raw_lbf_std": 1.8834579459420757,
+      "filtered_lbf_std": 1.3285933535727228
+    },
+    {
+      "channel": 2,
+      "raw_lbf_std": 2.1058811295133837,
+      "filtered_lbf_std": 1.473640999103166
+    }
+  ],
+  "raw_and_filtered_run_files": "/home/ian-goodfellow/Documents/LoadFrameRuns/<test>/samples_*.csv",
+  "calibration_capture_folder": "/home/ian-goodfellow/Documents/LoadFrameRuns/CalibrationCaptures",
+  "motion_commanded": false,
+  "known_loads_or_calibrations_created": false,
+  "notes": [
+    "GUI reloaded and real Mega reconnected with motors disabled",
+    "Native raw/filtered selector and averaged calibration indicators inspected",
+    "Both force channels remain nominal until operator supplies weights and independently verifies calibration",
+    "Live-window force variation can include applied load changes; this live check does not establish a new unloaded-noise baseline"
+  ]
+}

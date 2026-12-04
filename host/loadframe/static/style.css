@@ -46,8 +46,33 @@
 
 .load-warning { padding: 12px 28px; border-bottom: 1px solid #d99a37; background: #fff3d9; color: #754800; font-weight: 650; }
 .load-warning.overload { background: #fff0ec; border-color: #d24c35; color: #9a281d; }
+.load-warning,.load-monitor-summary { height:64px; padding:8px 28px; overflow:auto; display:flex; align-items:center; }
 .load-monitor-summary { padding: 8px 28px; background: #edf3f7; color: #324f65; font-size: 13px; border-bottom: 1px solid #d6e1e9; }
 .nominal-profile { margin-bottom: 20px; }
 .nominal-profile p { margin: 10px 0; line-height: 1.55; }
 .nominal-profile summary { cursor: pointer; color: #176b91; padding: 8px 0; }
 .load-row small { color: #527087; }
+.filter-info { display: flex; align-items: center; gap: 22px; padding: 10px 28px; background: #f1f7f6; border-bottom: 1px solid #d1e4df; }
+.filter-info label { min-width: 180px; font-size: 12px; }
+.filter-info strong { color: #235f53; font-size: 13px; }
+.filter-info small { display: block; color: #527269; margin-top: 5px; overflow-wrap: anywhere; }
+.filter-note { padding: 12px; background: #eef7f5; border-left: 3px solid #358370; font-size: 13px; line-height: 1.5; }
+@media (max-width: 700px) { .filter-info { align-items: stretch; flex-direction: column; gap: 8px; } }
+
+.calibration-state-panel { margin-bottom: 20px; }
+
+.filter-info.raw-view { background: #fff4df; border-color: #e9d0a3; }
+.filter-info.raw-view strong { color: #875000; }
+/* The startup workflow uses independent cards for each physical reference. */
+.test-preparation,.test-criterion{margin-bottom:18px}
+.setup-grid .preview-panel{align-self:start}
+.setup-grid .preview-panel canvas{flex:0 0 auto;height:340px;min-height:0}
+.reference-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.reference-card{padding:16px;border:1px solid #d8e4eb;border-radius:10px;background:#f8fbfd}
+.reference-card h3{margin:0 0 10px}
+.reference-card button{margin:4px 6px 4px 0}
+.direction-verification{margin-top:20px}
+.check-label{display:flex;gap:8px;align-items:start}
+.check-label input{width:auto;min-height:0;margin-top:4px}
+.specimen-test-fields details{margin:12px 0}
+@media(max-width:760px){.reference-cards{grid-template-columns:1fr}}

@@ -156,7 +156,7 @@ def test_recapture_replaces_only_selected_point_and_keeps_original(coordinator):
     time.sleep(.03)
     original = asdict(draft.points[1])
     coordinator.command({"action": "calibration_capture", "channel": 1, "force_N": 50,
-                         "duration_s": .1, "point_index": 1, "reason": "Repeat after settling"})
+                         "duration_s": .5, "point_index": 1, "reason": "Repeat after settling"})
     wait_for(lambda: not coordinator.capture["active"])
     assert coordinator.capture["status"] == "complete"
     assert len(draft.points) == 3

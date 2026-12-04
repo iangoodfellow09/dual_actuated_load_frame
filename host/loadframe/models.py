@@ -88,24 +88,75 @@ class AxisRecipe:
     amplitude_mm: float = 1.0
     frequency_hz: float = 0.5
     phase_deg: float = 0.0
+    target_mm: float = 1.0
+    ramp_s: float = 5.0
+    force_low_N: float = 0.0
+    force_high_N: float = 44.4822161526
+    force_start_N: float = 0.0
+    force_gain_mm_s_N: float = .01
+    control_speed_mm_s: float = .5
+    control_min_mm: float = -1.0
+    control_max_mm: float = 1.0
+    force_polarity: int = 1
+    tracking_tolerance_N: float = 44.4822161526
+    target_up_mm: float | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AxisRecipe":
         """Validate waveform parameters without moving a device."""
         if not isinstance(data, dict):
             raise ValidationError("Actuator recipe must be an object")
-        return cls(
+        result = cls(
             boolean(data.get("enabled", True), "Include actuator"),
             finite(data.get("center_mm", 0), "Center", -1_000_000, 1_000_000),
             finite(data.get("amplitude_mm", 1), "Amplitude", 0, 1_000_000),
             finite(data.get("frequency_hz", 0.5), "Frequency", 0.001, 10),
             finite(data.get("phase_deg", 0), "Phase", -360_000, 360_000) % 360,
         )
+        for name, label, lo, hi, default in (
+            ("target_mm", "Target displacement", -1e6, 1e6, 1),
+            ("ramp_s", "Initial ramp time", .1, 86400, 5),
+            ("force_low_N", "Lower force target", -889.644323052, 889.644323052, 0),
+            ("force_high_N", "Upper force target", -889.644323052, 889.644323052, 44.4822161526),
+            ("force_start_N", "Starting force", -1e9, 1e9, 0),
+            ("force_gain_mm_s_N", "Force gain", .000001, 100, .01),
+            ("control_speed_mm_s", "Force motion speed", .001, 1000, .5),
+            ("control_min_mm", "Force travel minimum", -1e6, 1e6, -1),
+            ("control_max_mm", "Force travel maximum", -1e6, 1e6, 1),
+            ("tracking_tolerance_N", "Force tracking tolerance", .01, 889.644323052, 44.4822161526),
+        ):
+            setattr(result, name, finite(data.get(name, default), label, lo, hi))
+        polarity = finite(data.get("force_polarity", 1), "Force response polarity")
+        if polarity not in (-1, 1):
+            raise ValidationError("Force response polarity must be +1 or −1")
+        result.force_polarity = int(polarity)
+        if data.get("target_up_mm") is not None:
+            result.target_up_mm = finite(data["target_up_mm"], "Attachment up/down target", -1e6, 1e6)
+        return result
 
     def position(self, elapsed_s: float) -> float:
         """Evaluate the preview waveform using bounded phase arithmetic."""
         phase_cycles = (self.frequency_hz * elapsed_s + self.phase_deg / 360.0) % 1.0
         return self.center_mm + self.amplitude_mm * math.sin(2 * math.pi * phase_cycles)
+
+    def test_position(self, elapsed_s: float, mode: str) -> float:
+        if mode == "position_sine":
+            return self.position(elapsed_s)
+        if mode == "force_cycle":
+            return self.center_mm
+        delay = self.phase_deg / (360 * self.frequency_hz)
+        t = max(0, elapsed_s - delay)
+        progress = ((1 - math.cos(2 * math.pi * self.frequency_hz * t)) / 2
+                    if mode == "displacement_cycle" else (1 - math.cos(math.pi * min(1, t / self.ramp_s))) / 2)
+        return self.center_mm + self.target_mm * progress
+
+    def force_target(self, elapsed_s: float) -> float:
+        if elapsed_s < self.ramp_s:
+            q = (1 - math.cos(math.pi * max(0, elapsed_s) / self.ramp_s)) / 2
+            return self.force_start_N + (self.force_low_N - self.force_start_N) * q
+        t = max(0, elapsed_s - self.ramp_s - self.phase_deg / (360 * self.frequency_hz))
+        q = (1 - math.cos(2 * math.pi * self.frequency_hz * t)) / 2
+        return self.force_low_N + (self.force_high_N - self.force_low_N) * q
 
 
 @dataclass
@@ -118,9 +169,10 @@ class Recipe:
     axes: list[AxisRecipe] = field(default_factory=lambda: [AxisRecipe(), AxisRecipe(phase_deg=180)])
     force_min_N: list[float] = field(default_factory=lambda: [-100.0, -100.0])
     force_max_N: list[float] = field(default_factory=lambda: [100.0, 100.0])
+    control_mode: str = "position_sine"
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], supported_rates: tuple[int, ...] = (100,)) -> "Recipe":
+    def from_dict(cls, data: dict[str, Any], supported_rates: tuple[int, ...] = (100, 200, 250, 500)) -> "Recipe":
         """Validate and normalize synchronization and both channel limit pairs."""
         if not isinstance(data, dict):
             raise ValidationError("Test recipe must be an object")
@@ -152,12 +204,40 @@ class Recipe:
         hi = [finite(v, "Maximum force (N)", -1e9, 1e9) for v in maximum]
         if any(a >= b for a, b in zip(lo, hi)):
             raise ValidationError("Minimum force must be below maximum force for each cell")
-        return cls(duration, int(rate), mode, axes, lo, hi)
+        control = data.get("control_mode", "position_sine")
+        if control not in {"position_sine", "displacement_cycle", "displacement_once", "force_cycle"}:
+            raise ValidationError("Choose a supported test criterion")
+        return cls(duration, int(rate), mode, axes, lo, hi, control)
 
     def validate_motion(self, configs: list[AxisConfig]) -> None:
         """Reject a waveform outside the declared travel, velocity, or acceleration."""
         for index, (axis, config) in enumerate(zip(self.axes, configs), 1):
             if not axis.enabled:
+                continue
+            if self.control_mode != "position_sine":
+                if self.control_mode == "force_cycle":
+                    if not config.minimum_mm <= axis.control_min_mm < axis.center_mm < axis.control_max_mm <= config.maximum_mm:
+                        raise ValidationError(f"Actuator {index}: force-control travel must surround specimen zero inside machine travel")
+                    if axis.force_low_N >= axis.force_high_N:
+                        raise ValidationError(f"Actuator {index}: lower load must be below upper load")
+                    if axis.control_speed_mm_s > config.max_speed_mm_s:
+                        raise ValidationError(f"Actuator {index}: force-control speed exceeds machine speed")
+                    continue
+                endpoint = axis.center_mm + axis.target_mm
+                if not config.minimum_mm <= min(axis.center_mm, endpoint) <= max(axis.center_mm, endpoint) <= config.maximum_mm:
+                    raise ValidationError(f"Actuator {index}: target exceeds machine travel")
+                if abs(axis.target_mm) * config.steps_per_mm < .5:
+                    raise ValidationError(f"Actuator {index}: displacement is smaller than one attainable STEP pulse")
+                if self.control_mode == "displacement_once":
+                    peak_speed = math.pi * abs(axis.target_mm) / (2 * axis.ramp_s)
+                    peak_accel = math.pi ** 2 * abs(axis.target_mm) / (2 * axis.ramp_s ** 2)
+                    if axis.ramp_s + axis.phase_deg / (360 * axis.frequency_hz) > self.duration_s:
+                        raise ValidationError(f"Actuator {index}: move time exceeds recording duration")
+                else:
+                    peak_speed = math.pi * axis.frequency_hz * abs(axis.target_mm)
+                    peak_accel = 2 * (math.pi * axis.frequency_hz) ** 2 * abs(axis.target_mm)
+                if peak_speed * 1.2 > config.max_speed_mm_s or peak_accel * 1.2 > config.acceleration_mm_s2:
+                    raise ValidationError(f"Actuator {index}: requested motion exceeds speed or acceleration (including 20% planner margin)")
                 continue
             if axis.center_mm - axis.amplitude_mm < config.minimum_mm or axis.center_mm + axis.amplitude_mm > config.maximum_mm:
                 raise ValidationError(f"Actuator {index} oscillation exceeds machine travel limits")

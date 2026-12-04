@@ -21,6 +21,20 @@ def test_notifications_do_not_move_tabs_or_buttons(operator):
     assert page.locator('#connect-device').bounding_box() == before
 
 
+def test_load_warning_does_not_shift_controls_while_the_operator_clicks(operator):
+    page,c,_=operator
+    page.get_by_role('button',name='Machine setup',exact=True).click()
+    tabs=page.locator('.tabs').bounding_box()
+    button=page.locator('#connect-device').bounding_box()
+    c.device.set_load(1,1000)
+    expect(page.locator('#load-warning')).to_be_visible()
+    assert page.locator('.tabs').bounding_box()==tabs
+    assert page.locator('#connect-device').bounding_box()==button
+    c.device.set_load(1,0)
+    expect(page.locator('#load-warning')).to_be_hidden()
+    assert page.locator('.tabs').bounding_box()==tabs
+
+
 def test_one_connect_click_survives_slow_handshake_and_repeated_clicks(operator, monkeypatch):
     page, coordinator, _ = operator
     page.get_by_role('button', name='Machine setup', exact=True).click()

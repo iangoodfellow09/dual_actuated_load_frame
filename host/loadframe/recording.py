@@ -23,6 +23,7 @@ from .errors import RecordingError, ValidationError
 from .models import AxisConfig, Recipe, finite
 from .protocol import Quality, Sample
 from .loadcell_defaults import LBF_TO_N, over_warning, profile_spec
+from .filtering import FILTERED_COLUMNS, MeasurementFilter, filter_spec
 
 COLUMNS = [
     "run_id", "session_id", "sample_seq", "device_time_us", "elapsed_s", "host_rx_utc",
@@ -34,6 +35,11 @@ COLUMNS = [
     "axis1_target_steps", "axis2_target_steps", "axis1_target_mm", "axis2_target_mm", "machine_state", "quality_flags",
 ]
 EVENT_COLUMNS = ["host_utc", "device_time_us", "event", "detail"]
+COLUMNS.extend(FILTERED_COLUMNS)
+TEST_COLUMNS = [name for axis in (1, 2) for name in (
+    f"axis{axis}_machine_est_mm", f"axis{axis}_test_est_mm", f"axis{axis}_test_up_mm",
+    f"cell{axis}_target_net_force_N")]
+COLUMNS.extend(TEST_COLUMNS)
 
 
 def sample_values(sample: Sample, calibrations: list[Calibration | None], configs: list[AxisConfig],
@@ -94,7 +100,7 @@ class RunLogger:
         name = re.sub(r"[^A-Za-z0-9_.-]+", "_", specimen.strip())[:64] or "specimen"
         self.directory = output_dir.expanduser().resolve() / f"{datetime.now():%Y-%m-%d_%H%M%S}_{name}_{self.run_uuid[:8]}"
         output_dir.expanduser().mkdir(parents=True, exist_ok=True)
-        estimated = int(recipe.duration_s * recipe.rate_hz * 500) + disk_reserve_bytes
+        estimated = int(recipe.duration_s * recipe.rate_hz * 1000) + disk_reserve_bytes
         if shutil.disk_usage(output_dir).free < estimated:
             raise RecordingError(f"Not enough free space; reserve at least {estimated / 1e9:.2f} GB for this run")
         self.directory.mkdir()
@@ -122,7 +128,8 @@ class RunLogger:
         self._file = None
         self._writer = None
         self._part_rows = 0
-        self._preroll: deque[tuple[Sample, str]] = deque()
+        self._preroll: deque[tuple[Sample, str, dict | None]] = deque()
+        self._filter = MeasurementFilter(recipe.rate_hz)
         self._lock = threading.RLock()
         self._finish_lock = threading.Lock()
         self._finalized = False
@@ -141,7 +148,12 @@ class RunLogger:
                                          "verified_calibration" if cal and cal.ready else "unavailable"
                                          for cal in calibrations],
             "load_cell_defaults": profile_spec(),
-            "firmware_expected_version": "0.4.4", "firmware_version_verified": False,
+            "filtering": filter_spec(recipe.rate_hz),
+            "acquisition_profile": {"requested_scans_per_channel_hz": recipe.rate_hz,
+                "higher_rate_experimental": recipe.rate_hz > 100,
+                "channel_timing": "Timestamp marks scan trigger. A0 then A1 sequential ADC conversions; not simultaneous.",
+                "adc_resolution_bits": adc_bits, "raw_decimation": False},
+            "firmware_expected_version": "0.5.0", "firmware_version_verified": False,
             "firmware_identity_note": "Protocol v1 controller does not report a firmware build identity",
             "flush_interval_s": 1.0, "maximum_unflushed_data_window": "up to one second plus filesystem buffering; fsync at each flush",
         }
@@ -199,14 +211,15 @@ class RunLogger:
                                  started_utc=utc_now(), status="recording")
         self.event("run_started", {"run_token": run_token}, device_time_us)
 
-    def append(self, sample: Sample, host_rx_utc: str | None = None) -> None:
+    def append(self, sample: Sample, host_rx_utc: str | None = None,
+               processed_values: dict[str, Any] | None = None) -> None:
         """Queue a scan without blocking the serial reader; overflow is a fatal run error."""
         if self._closing or self.closed:
             raise RecordingError("Recording has already stopped")
         if self.error:
             raise RecordingError(self.error)
         try:
-            self.queue.put_nowait(("sample", (sample, host_rx_utc or utc_now())))
+            self.queue.put_nowait(("sample", (sample, host_rx_utc or utc_now(), dict(processed_values) if processed_values is not None else None)))
             self.high_water = max(self.high_water, self.queue.qsize())
         except queue.Full as exc:
             self.error = "CSV writer queue filled; the test must stop"
@@ -223,7 +236,7 @@ class RunLogger:
             self.error = "Event writer queue filled; the test must stop"
             raise RecordingError(self.error) from exc
 
-    def _write_sample(self, sample: Sample, host_time: str) -> None:
+    def _write_sample(self, sample: Sample, host_time: str, processed_values: dict | None = None) -> None:
         """Serialize exactly one acquired scan and account for sequence/time gaps."""
         if self.last_sequence is not None:
             expected = (self.last_sequence + 1) & 0xFFFFFFFF
@@ -242,6 +255,11 @@ class RunLogger:
             self._open_part()
         values = sample_values(sample, self.calibrations, self.configs, self.zeros_steps,
                                self.tares_N, self.reference_V, self.adc_bits)
+        if processed_values is None:
+            values.update(self._filter.process(values, sample.device_time_us, sample.sequence, self.calibrations, self.tares_N))
+        else:
+            values.update({key: processed_values[key] for key in FILTERED_COLUMNS})
+            values.update({key: processed_values.get(key) for key in TEST_COLUMNS})
         row = {"run_id": self.run_uuid, "session_id": self.session_id, "sample_seq": sample.sequence,
                "device_time_us": sample.device_time_us,
                "elapsed_s": (sample.device_time_us - self.start_time_us) / 1e6 if self.start_time_us is not None else "",
@@ -394,7 +412,8 @@ def export_csv(directory: Path, output: Path, columns: list[str] | None = None,
     temporary = output.with_name(output.name + ".partial")
     rows_written = skipped_unanchored = 0
     warning_columns = {"cell1_over_200lbf", "cell2_over_200lbf"} & set(selected)
-    averaged_columns = set(selected) - {"run_id", "host_rx_utc", "sample_seq", "machine_state", "quality_flags", "session_id"} - warning_columns
+    settled_columns = {"cell1_filter_settled", "cell2_filter_settled"} & set(selected)
+    averaged_columns = set(selected) - {"run_id", "host_rx_utc", "sample_seq", "machine_state", "quality_flags", "session_id"} - warning_columns - settled_columns
     warnings: dict[str, int] = {}
     bucket_index: int | None = None
     first_row: dict[str, str] | None = None
@@ -412,7 +431,7 @@ def export_csv(directory: Path, output: Path, columns: list[str] | None = None,
             values[key] = sums[key] / counts[key] if counts.get(key, 0) else ""
         if "quality_flags" in selected:
             values["quality_flags"] = quality
-        for key in warning_columns:
+        for key in warning_columns | settled_columns:
             values[key] = warnings.get(key, "")
         writer.writerow(values)
         rows_written += 1
@@ -450,6 +469,10 @@ def export_csv(directory: Path, output: Path, columns: list[str] | None = None,
                     value = row.get(key, "")
                     if value != "":
                         warnings[key] = warnings.get(key, 0) | int(value)
+                for key in settled_columns:
+                    value = row.get(key, "")
+                    if value != "":
+                        warnings[key] = warnings.get(key, 1) & int(value)
                 for key in averaged_columns:
                     value = row.get(key, "")
                     if value != "":

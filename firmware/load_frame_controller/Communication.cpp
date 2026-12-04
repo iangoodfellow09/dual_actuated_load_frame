@@ -49,6 +49,7 @@ uint32_t sessionId = 0, lastRequestId = 0, asynchronousId = 0;
 CachedReply replies[2] = {};
 uint8_t nextReply = 0;
 uint64_t lastStatusUs = 0;
+DeltaBatch batch;
 
 void cacheReply(const Packet &request, const Packet &response) {
     CachedReply &entry = replies[nextReply];
@@ -166,6 +167,9 @@ void serviceEvents() {
     writer.u32(event.sequence);
     writer.u8(event.state);
     writer.u16(event.reason);
+    if (event.code == RUN_STARTED) {
+        writer.f32(event.startForceN[0]); writer.f32(event.startForceN[1]);
+    }
     if (event.code == ACQUISITION_ENDED) {
         writer.u32(event.scheduled);
         writer.u32(event.acquired);
@@ -175,29 +179,47 @@ void serviceEvents() {
     if (!priorityQueue.push(packet)) controllerCore.reportTxDrop(deviceTimeUs());
 }
 
+void flushBatch() {
+    if (!batch.count()) return;
+    batch.packet.type = DATA_DELTA;
+    batch.packet.session = sessionId;
+    batch.packet.id = ++asynchronousId;
+    if (!dataQueue.push(batch.packet)) controllerCore.reportTxDrop(deviceTimeUs());
+    batch.clear();
+}
+
 void serviceSamples() {
     if (!sessionId || !dataQueue.available()) return;
+    const bool batched = controllerCore.sampleRate() >= 200;
     RawScan scan;
-    if (!popAcquisitionScan(scan)) return;
+    if (!popAcquisitionScan(scan)) {
+        if (batch.count() && !controllerCore.acquisitionRequested()) flushBatch();
+        return;
+    }
     uint16_t quality = controllerCore.acceptSample(scan);
     Packet packet;
     packet.type = DATA;
     packet.session = sessionId;
     packet.id = ++asynchronousId;
     Writer writer(packet.payload, sizeof(packet.payload));
-    writer.u32(scan.runId);
-    writer.u32(scan.sequence);
-    writer.u64(scan.timeUs);
-    writer.u16(scan.raw[0]);
-    writer.u16(scan.raw[1]);
-    writer.i32(scan.position[0]);
-    writer.i32(scan.position[1]);
-    writer.i32(scan.target[0]);
-    writer.i32(scan.target[1]);
-    writer.u8(scan.state);
-    writer.u16(quality);
+    writer.u32(scan.runId); writer.u32(scan.sequence); writer.u64(scan.timeUs);
+    writer.u16(scan.raw[0]); writer.u16(scan.raw[1]);
+    writer.i32(scan.position[0]); writer.i32(scan.position[1]);
+    writer.i32(scan.target[0]); writer.i32(scan.target[1]);
+    writer.u8(scan.state); writer.u16(quality);
     packet.length = writer.length;
-    if (!dataQueue.push(packet)) controllerCore.reportTxDrop(deviceTimeUs());
+    if (batched) {
+        if (!batch.append(packet.payload, packet.length)) {
+            // A state/quality change, large move or discontinuity starts a new
+            // full record. No field is approximated, omitted or averaged.
+            flushBatch();
+            if (!batch.append(packet.payload, packet.length)) {
+                controllerCore.reportTxDrop(deviceTimeUs()); return;
+            }
+        }
+        const uint8_t maximum = controllerCore.sampleRate() >= 500 ? 8 : 4;
+        if (batch.count() >= maximum) flushBatch();
+    } else if (!dataQueue.push(packet)) controllerCore.reportTxDrop(deviceTimeUs());
 }
 
 void serviceStatus() {

@@ -22,12 +22,110 @@ anything that must be corrected before starting a test. Machine Setup also shows
 the individual emergency-stop and limit-switch contact states.
 
 Real operation requires the installed switch/stop wiring and mechanical setup
-described in [the wiring guide](HARDWARE_WIRING.md). The travel-limit switches are not installed yet. Firmware 0.4.4 uses NO
+described in [the wiring guide](HARDWARE_WIRING.md). The travel-limit switches are not installed yet. Firmware 0.5.0 uses NO
 contacts on D23–D26 that close at the limits. The physical emergency stop cuts
 actuator power directly; D22 is unused and its status is not monitored by
 Arduino. GUI Stop All and watchdogs remain active. Use GUI Stop All before
 restoring power after a physical stop, then verify the physical references.
 The GUI reports the profile advertised by the connected firmware.
+
+## Load cell defaults and the 200 lbf warning
+
+**Filtering is enabled.** The top **Live force view** control selects
+**Filtered · 25 Hz**, **Raw · unfiltered**, or **Filtered + raw**. Position and
+live-test force readouts default to the filtered signal. The live plot uses
+solid filtered curves and dashed raw curves when both are selected. The raw
+before-tare load strip and ±200 lbf warning remain unfiltered, as do the
+controller's force-stop decisions.
+
+The live filter is a causal second-order Butterworth low-pass at **25 Hz**,
+with 100 samples/s per channel. At a 10 Hz sinusoid its amplitude gain is about
+0.9945 and its phase shift is about −27.2° (7.55 ms equivalent delay). Treat
+filtered timing and high-frequency harmonics accordingly. A startup flag marks
+the first 0.2 s after connection, invalid input, or a missing/reversed scan.
+Filtering does not reconstruct data lost to aliasing or increase ADC resolution.
+
+Every new test saves **both signals in the same `samples_*.csv` files**, paired
+by `sample_seq` and `device_time_us`. Choose **Results → Open run folder**, or
+**Live test → Open run folder**. The exact folder appears in the GUI; the default
+root is `~/Documents/LoadFrameRuns`.
+
+| CSV fields (replace N with 1 or 2) | Meaning |
+| --- | --- |
+| `cellN_adc_raw`, `cellN_voltage_V` | Original ADC count and unfiltered voltage |
+| `cellN_force_N`, `cellN_force_lbf` | Unfiltered force before tare |
+| `cellN_net_force_N`, `cellN_net_force_lbf` | Unfiltered force after tare |
+| `cellN_filtered_voltage_V` | Filtered voltage |
+| `cellN_filtered_force_N`, `cellN_filtered_force_lbf` | Filtered force before tare |
+| `cellN_filtered_net_force_N`, `cellN_filtered_net_force_lbf` | Filtered force after tare |
+| `cellN_filter_settled` | 1 after the filter's startup window; 0 after reset |
+
+`metadata.json` records filter type, cutoff, sample rate, phase note, startup
+behavior, and the raw-column definitions. Full-resolution export defaults to all
+raw and filtered channels. Force and single-cell exports include both; a
+filtered-only export is also available. Averaged exports average both numeric
+signals, retain any over-load warning, and mark a bucket settled only when all
+its recorded startup flags are settled. Existing recordings are unchanged and
+are displayed as raw when no recorded filtered signal exists. Results has an
+explicit raw/filtered selector, and saved plot images retain that choice in
+their provenance metadata.
+
+**Static calibration uses a separate 100 ms block-averaging filter.** The
+calibration readout shows the recent averaged voltage; its stability indicator
+shows both averaged and raw standard deviation. Captures last 0.5–30 seconds
+(default 2). The reference voltage is the mean of the complete accepted raw
+window. The stability check uses the scatter of 100 ms block means and the
+change between the first and last halves of that window. ADC clipping,
+invalid scans, missing scans, and load drift remain reasons to reject a capture.
+
+After each accepted capture, **Open calibration data folder** opens
+`<results root>/CalibrationCaptures`. Each timestamped capture has a CSV with
+raw counts, raw volts, and block-averaged volts, plus a JSON file retaining the
+complete timestamps, samples, reference load, and processing statistics.
+Block-average values repeat across their original raw rows; they are static
+window averages, not extra independent measurements. Verified calibration
+snapshots saved with tests retain this evidence as well. Filtering never marks
+a nominal profile verified or supplies a known weight automatically.
+
+Both real Arduino channels use the nominal FUTEK ±300 lbf profile when there is
+no saved active calibration. Verified saved calibrations take priority.
+
+| Conditioned input | Force | Meaning |
+| --- | --- | --- |
+| 0.0 V | −300 lbf (−1334.47 N) | Tension endpoint |
+| 2.5 V | 0 lbf | Zero load |
+| 5.0 V | +300 lbf (+1334.47 N) | Compression endpoint |
+
+The conversion is **force (lbf) = 120 × (voltage − 2.5)**. Cell 1 uses **A0**;
+cell 2 uses **A1**; both conditioner returns connect to Mega **GND**. The supplied
+2 mV/V bridge specification (20 mV at 10 V excitation and 300 lbf) describes the
+unconditioned sensor output. The Arduino requires the conditioned 0–5 V output.
+The conditioner must physically produce 2.5 V at zero load; this software profile
+does not change its hardware offset. Raw ADC readings at either rail are flagged
+as saturated and do not claim a precise endpoint force.
+
+The GUI shows signed lbf alongside N, with negative for tension and positive for
+compression. The top strip shows force **before tare** on every tab. A warning
+appears when either cell exceeds **200 lbf magnitude** (889.64 N), in either
+direction. Tare cannot hide this warning. A stale, invalid, or saturated reading
+shows monitoring unavailable rather than reporting a healthy load. This is a
+visual warning, not a new automatic stop; the test's existing force stop limits
+remain separate and unchanged.
+
+Open **Calibrate load cells → View nominal voltage / force reference table** to
+see the signed mapping. These reference rows are specifications, not captured
+weight measurements. The preset is labeled **nominal / unverified** and does not
+satisfy the independently verified calibration requirement for normal distance
+motion and automatic tests. To verify the actual chain, capture signed reference
+loads using **N force** or **lbf force**, fit, check with an independent load, then
+save and activate each cell's calibration. Mass units retain their usual positive
+weight convention; use signed force units when specifying tension.
+
+CSV files retain raw counts, volts, force and net force in N and lbf, plus an
+`over_200lbf` flag per cell calculated before tare. Unknown readings have blank
+force/warning fields. Averaged exports retain a warning if any valid scan in the
+bucket exceeded the threshold. The metadata and calibration snapshots identify
+nominal versus verified conversions and preserve the reference specification.
 
 ## Position and zero
 
@@ -140,9 +238,100 @@ Under **Use a previous verified calibration**, refresh the list and select the
 correct sensor/channel measurement chain. The application offers compatible
 verified calibrations for the current device mode and ADC reference.
 
-## Configure the motion
+## Prepare a specimen-relative test (firmware 0.5.0)
 
-Open **Test Setup**. For each included actuator enter:
+Use the three preparation steps at the top of **Test setup**:
+
+1. In **Machine setup → Verify each actuator**, observe small unloaded moves.
+   Positive movement must physically extend the actuator. Correct DIR inversion
+   and repeat if necessary. Measure actual STEP pulses/mm and usable stroke at
+   the physical driver resolution; apply minimum travel **0 mm** and the measured
+   usable maximum. Confirm whether extension moves each attachment up or down.
+   Force cycling additionally needs an observed signed force response to extension.
+2. Position **both** actuators fully retracted with the specimen released, then
+   disable manual motor-step control/holding. Confirm **fully retracted zero**
+   separately for each axis. This records a physical observation and sends no
+   movement. There is no automatic homing search while home switches are absent.
+   Reapply normal measured mechanics after using motor-step control.
+3. Position each attachment at the specimen using calibrated distance controls.
+   Set each **specimen contact zero** independently while stationary. This changes
+   neither machine zero, travel limits, nor force tare. Keep motor holding enabled
+   after establishing the machine references; disabling it invalidates references.
+
+A display-distance zero cannot complete these steps. Machine and specimen
+references are session observations, not restored power-on positions. Use
+**Power interrupted / position uncertain** after an external E-stop, driver-power
+loss, suspected stall or manual displacement. It disables holding and clears
+both reference stages. Connection never retracts an attached specimen.
+
+Choose **Test behavior**:
+
+- **Displacement cycle:** select up/down and a target in 0.1 mm increments for
+  each attachment. The smooth cycle runs from its own specimen zero to that
+  endpoint and back. The review shows pulse count, attainable pulse-rounded
+  displacement and machine-coordinate endpoints. Command resolution does not
+  establish measured accuracy, backlash or repeatability.
+- **Displacement once:** select the same signed endpoint and a smooth move time.
+  It moves once, then holds until recording duration expires. Recording duration
+  must include the move and any actuator-2 delay. No automatic return occurs.
+- **Load cycle:** enter lower and upper signed targets in **lbf after tare**;
+  negative is tension, positive compression. Target magnitudes and target plus
+  tare must stay within ±200 lbf and strictly inside the separate untared force
+  stop limits. Calibration must cover the requested load range. Start ramps
+  from each measured initial load to its lower target, then cycles.
+
+For the new modes, phase is an actuator-2 **start delay**, rather than a phase
+lead: both start from their own specimen zeros. Linked force cycles use a shared initial ramp time. One-time moves use an
+explicit actuator-2 start delay in seconds. Independent frequencies
+change the relationship over time. Start requires included axes to be at their
+specimen zeros within one pulse and never adds an approach move. A final review
+summarizes the actual test before Start & record.
+
+Load feedback runs locally on the Mega at **100 Hz**, independent of DAQ rate.
+It uses a 20 Hz one-pole feedback filter and proportional velocity gain, with
+configured speed and acceleration bounds, a bounded machine travel window, and
+no integral term. Default gain and speed are initial tuning values, not qualified
+settings. A travel-window exhaustion faults the run; error above the configured
+tracking tolerance for 2 seconds after the initial ramp faults it as well. Raw
+before-tare force stops remain active on every acquired scan. Coupled specimen
+behavior, force polarity, gains, noise and achievable frequency need physical
+qualification; selecting 10 Hz does not establish 10 Hz tracking. Reducing the
+requested frequency and amplitude is the first response to a tracking fault.
+
+New run CSVs include `axisN_machine_est_mm`, `axisN_test_est_mm` (positive
+extension), `axisN_test_up_mm` (positive physical up), and
+`cellN_target_net_force_N`. Targets are reconstructed from the device-reported
+starting forces, start timestamp and saved recipe. The Live test graph overlays
+load targets with dash-dot lines. The displayed/saved 25 Hz measurement filter
+is separate from the controller's 20 Hz feedback filter. All raw counts, raw
+voltages/forces and filtered measurements remain saved together. `metadata.json`
+records both reference observations, mounting direction, control settings and
+termination reason. Position remains an emitted-step estimate.
+
+## Acquisition rate
+
+Firmware 0.5.0 offers **100, 200, 250 and 500 scans/s per load cell** over
+115200-baud serial. A 500 Hz scan contains two sequential voltage conversions,
+for 1,000 readings/s total; the channels are not simultaneous. Lossless transport compression preserves each original count, timestamp, state,
+position and target before CSV conversion. ADC resolution remains 10 bits. Higher rates do not remove electrical noise or improve voltage
+resolution. Rates above 100 Hz are labeled experimental until qualified on the
+actual frame under motion and full CSV recording. Overruns, stale data and lost
+scans stop or invalidate affected recordings. Old firmware advertises only its
+supported 100 Hz profile; the application supports its 115200-baud handshake.
+
+Use **Apply rate to live readings** to change acquisition while stationary,
+including before force calibration. The live rate and next-test rate are shown
+separately. A rate change never starts movement.
+
+The Live chart reduces its display to at most 600 points across the latest
+12 seconds; CSV data retain every received scan. The measurement filter remains
+25 Hz at all rates. Run metadata records the requested rate, filtering, ADC
+resolution, channel timing and scan counts. Allow approximately 43 GB plus margin
+for the conservative preflight estimate for a 24-hour 500 Hz test.
+
+## Advanced centered oscillation
+
+Choose **Advanced · centered displacement oscillation**. For each included actuator enter:
 
 - **Center / offset:** center of the oscillation, in mm from its display zero.
 - **Amplitude:** mm to either side of the center. Peak-to-peak travel is twice
@@ -168,15 +357,16 @@ summarized separately; editing or loading a preset does not alter its motion.
 Use the Saved test selector and named Save/Load controls to repeat test settings.
 
 Enter the specimen/operator, duration, acquisition rate, and results folder.
-Open **Force stop limits** to review the untared force thresholds. The v1 profile
-is 100 Hz for each load cell; programmed durations range from 1 second to 24 hours.
+Open **Force stop limits** to review the untared force thresholds. The connected controller advertises the available rate profiles; recording
+durations range from 1 second to 24 hours.
 Use **Browse** to choose a results folder rather than typing its path.
 
 ## Start and stop
 
 Press **Start Test** once. The application checks readiness, opens the recording,
-applies the configuration, approaches the required initial positions if needed,
-and starts the synchronized test. The state display identifies the current stage.
+applies the configuration and starts the test from the confirmed specimen zeros.
+Only the advanced centered-oscillation mode performs a visible approach to its
+initial waveform position. The state display identifies the current stage.
 Preview edits alone never start a move.
 
 In **Live Test**, watch force, voltage, estimated distance, elapsed/remaining time,

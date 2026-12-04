@@ -1,0 +1,26 @@
+{
+  "started_utc": "2026-12-03T22:56:24.196133+00:00",
+  "ended_utc": "2026-12-03T22:56:59.299797+00:00",
+  "sample_count": 4054,
+  "phases": [
+    "Connected/Disarmed"
+  ],
+  "driver_enabled_states": [
+    false
+  ],
+  "machine_states": [
+    "DISARMED"
+  ],
+  "calibration_sources": [
+    [
+      "nominal",
+      "nominal"
+    ]
+  ],
+  "ports": [
+    "/dev/ttyACM0"
+  ],
+  "motion_commands_sent": false,
+  "filters_changed": false,
+  "note": "Read-only GUI service telemetry; user reports no applied load; conditioner model and actual mechanical preload not independently established"
+}

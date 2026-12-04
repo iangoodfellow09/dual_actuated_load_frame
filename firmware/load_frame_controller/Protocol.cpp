@@ -4,6 +4,40 @@
 
 namespace loadframe {
 
+bool DeltaBatch::append(const uint8_t *sample, size_t length) {
+    if (length != 39) return false;
+    if (!packet.length) {
+        packet.payload[0] = 1;
+        memcpy(packet.payload + 1, sample, 39);
+        packet.length = 40;
+    } else {
+        if (static_cast<size_t>(packet.length) + 12 > MAX_PAYLOAD_BYTES) return false;
+        Reader current(sample, length), old(previous, 39);
+        if (current.u32() != old.u32()) return false;
+        if (current.u32() != static_cast<uint32_t>(old.u32() + 1)) return false;
+        uint64_t timestamp = current.u64(), prior = old.u64();
+        if (timestamp <= prior || timestamp - prior > 25500 || (timestamp - prior) % 100) return false;
+        uint16_t a = current.u16(), b = current.u16(); old.u16(); old.u16();
+        int8_t delta[4];
+        for (uint8_t i=0; i<4; ++i) {
+            int64_t change = static_cast<int64_t>(current.i32()) - old.i32();
+            if (change < -128 || change > 127) return false;
+            delta[i] = static_cast<int8_t>(change);
+        }
+        const uint8_t state = current.u8();
+        const uint16_t quality = current.u16();
+        Writer writer(packet.payload + packet.length, MAX_PAYLOAD_BYTES - packet.length);
+        writer.u16(a); writer.u16(b);
+        for (uint8_t i=0; i<4; ++i) writer.u8(static_cast<uint8_t>(delta[i]));
+        writer.u8(static_cast<uint8_t>((timestamp - prior) / 100));
+        writer.u8(state); writer.u16(quality);
+        packet.length += writer.length;
+        ++packet.payload[0];
+    }
+    memcpy(previous, sample, 39);
+    return true;
+}
+
 uint8_t Reader::u8() {
     if (offset_ >= size_) { ok = false; return 0; }
     return data_[offset_++];

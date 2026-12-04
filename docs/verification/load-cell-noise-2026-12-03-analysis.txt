@@ -1,0 +1,19 @@
+Unloaded load-cell noise inspection — 2026-12-03
+
+4054 unique scans/channel over 40.53 s at 100.00 Hz; sequence gaps: 0.
+Real Mega serial inputs, nominal force mapping; drivers disabled throughout capture. No movement, tare, filtering, or configuration commands sent.
+
+Cell 1: mean 2.516030 V / +1.924 lbf; standard deviation 2.536 lbf (21.131 mV, 4.323 ADC counts); observed peak-to-peak 19.355 lbf.
+Offline 2nd-order 25 Hz Butterworth, after first second: standard deviation 1.291 lbf.
+Cell 2: mean 2.512675 V / +1.521 lbf; standard deviation 2.197 lbf (18.305 mV, 3.745 ADC counts); observed peak-to-peak 18.768 lbf.
+Offline 2nd-order 25 Hz Butterworth, after first second: standard deviation 1.457 lbf.
+
+At 10 Hz motion: an example 25 Hz causal 2nd-order Butterworth has gain 0.99447 and phase -27.19 degrees (7.55 ms equivalent sinusoidal delay). A 10 Hz cutoff has gain 0.7071 at the 10 Hz motion frequency and would attenuate its amplitude by 29.3%. These are offline illustrations, not applied settings.
+The current ADC mapping resolves approximately 0.5865 lbf per count. Display auto-ranging makes small fluctuations occupy most of the plot, but raw ADC fluctuations are larger than one-count quantization.
+Prioritize wiring, shared signal return, shielding according to the conditioner manual, and clean power; compare stationary driver-power states, then compare with a steady known load. A larger applied load may improve relative SNR without reducing absolute electrical noise. Mechanical preload may affect fixture vibration or backlash. Source is not isolated in this baseline.
+At 100 Hz, 10 Hz motion gives 10 samples/cycle. Higher acquisition bandwidth and an appropriate analog anti-alias filter should be assessed for peak/phase measurements; digital filtering after sampling cannot reverse aliasing. Preserve raw data and fast force protection when adding display/analysis filtering.
+Spectral peaks in the 30–50 Hz observed band do not establish the original interference frequency; the capture cannot distinguish aliased higher-frequency interference.
+
+Reference: https://www.ni.com/en/shop/data-acquisition/measurement-fundamentals/analog-fundamentals/diagnosing-reducing-measurement-noise.html
+Reference: https://www.futek.com/white-papers-how-to-reduce-electrical-noise-in-your-system
+Reference: https://store.arduino.cc/products/arduino-mega-2560-rev3

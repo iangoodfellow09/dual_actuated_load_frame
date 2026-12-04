@@ -1,0 +1,244 @@
+{
+  "checked_utc": "2026-12-03T22:54:28.423094+00:00",
+  "profile": {
+    "profile_id": "futek-300lbf-bipolar-0-5v-v1",
+    "description": "FUTEK \u00b1300 lbf \u00b7 0\u20135 V \u00b7 2.5 V zero",
+    "source": "User-provided nominal sensor/conditioner specification",
+    "negative": "tension",
+    "positive": "compression",
+    "zero_voltage_V": 2.5,
+    "capacity_lbf": 300.0,
+    "warning_lbf": 200.0,
+    "warning_N": 889.6443230520999,
+    "warning_basis": "absolute force before tare",
+    "warning_action": "Visual warning; configured force stop limits are separate",
+    "formula_lbf": "120 \u00d7 (voltage_V \u2212 2.5)",
+    "reference_table": [
+      {
+        "force_lbf": -300,
+        "force_N": -1334.46648457815,
+        "conditioned_voltage_V": 0.0
+      },
+      {
+        "force_lbf": -270,
+        "force_N": -1201.019836120335,
+        "conditioned_voltage_V": 0.25
+      },
+      {
+        "force_lbf": -240,
+        "force_N": -1067.57318766252,
+        "conditioned_voltage_V": 0.5
+      },
+      {
+        "force_lbf": -210,
+        "force_N": -934.126539204705,
+        "conditioned_voltage_V": 0.75
+      },
+      {
+        "force_lbf": -180,
+        "force_N": -800.6798907468899,
+        "conditioned_voltage_V": 1.0
+      },
+      {
+        "force_lbf": -150,
+        "force_N": -667.233242289075,
+        "conditioned_voltage_V": 1.25
+      },
+      {
+        "force_lbf": -120,
+        "force_N": -533.78659383126,
+        "conditioned_voltage_V": 1.5
+      },
+      {
+        "force_lbf": -90,
+        "force_N": -400.33994537344495,
+        "conditioned_voltage_V": 1.75
+      },
+      {
+        "force_lbf": -60,
+        "force_N": -266.89329691563,
+        "conditioned_voltage_V": 2.0
+      },
+      {
+        "force_lbf": -30,
+        "force_N": -133.446648457815,
+        "conditioned_voltage_V": 2.25
+      },
+      {
+        "force_lbf": 0,
+        "force_N": 0.0,
+        "conditioned_voltage_V": 2.5
+      },
+      {
+        "force_lbf": 30,
+        "force_N": 133.446648457815,
+        "conditioned_voltage_V": 2.75
+      },
+      {
+        "force_lbf": 60,
+        "force_N": 266.89329691563,
+        "conditioned_voltage_V": 3.0
+      },
+      {
+        "force_lbf": 90,
+        "force_N": 400.33994537344495,
+        "conditioned_voltage_V": 3.25
+      },
+      {
+        "force_lbf": 120,
+        "force_N": 533.78659383126,
+        "conditioned_voltage_V": 3.5
+      },
+      {
+        "force_lbf": 150,
+        "force_N": 667.233242289075,
+        "conditioned_voltage_V": 3.75
+      },
+      {
+        "force_lbf": 180,
+        "force_N": 800.6798907468899,
+        "conditioned_voltage_V": 4.0
+      },
+      {
+        "force_lbf": 210,
+        "force_N": 934.126539204705,
+        "conditioned_voltage_V": 4.25
+      },
+      {
+        "force_lbf": 240,
+        "force_N": 1067.57318766252,
+        "conditioned_voltage_V": 4.5
+      },
+      {
+        "force_lbf": 270,
+        "force_N": 1201.019836120335,
+        "conditioned_voltage_V": 4.75
+      },
+      {
+        "force_lbf": 300,
+        "force_N": 1334.46648457815,
+        "conditioned_voltage_V": 5.0
+      }
+    ],
+    "bridge_reference": [
+      {
+        "applied_lbf": 0,
+        "force_N": 0.0,
+        "output_mV_per_V": 0.0,
+        "output_at_10V_mV": 0.0
+      },
+      {
+        "applied_lbf": 30,
+        "force_N": 133.446648457815,
+        "output_mV_per_V": 0.2,
+        "output_at_10V_mV": 2.0
+      },
+      {
+        "applied_lbf": 60,
+        "force_N": 266.89329691563,
+        "output_mV_per_V": 0.4,
+        "output_at_10V_mV": 4.0
+      },
+      {
+        "applied_lbf": 90,
+        "force_N": 400.33994537344495,
+        "output_mV_per_V": 0.6,
+        "output_at_10V_mV": 6.0
+      },
+      {
+        "applied_lbf": 120,
+        "force_N": 533.78659383126,
+        "output_mV_per_V": 0.8,
+        "output_at_10V_mV": 8.0
+      },
+      {
+        "applied_lbf": 150,
+        "force_N": 667.233242289075,
+        "output_mV_per_V": 1.0,
+        "output_at_10V_mV": 10.0
+      },
+      {
+        "applied_lbf": 180,
+        "force_N": 800.6798907468899,
+        "output_mV_per_V": 1.2,
+        "output_at_10V_mV": 12.0
+      },
+      {
+        "applied_lbf": 210,
+        "force_N": 934.126539204705,
+        "output_mV_per_V": 1.4,
+        "output_at_10V_mV": 14.0
+      },
+      {
+        "applied_lbf": 240,
+        "force_N": 1067.57318766252,
+        "output_mV_per_V": 1.6,
+        "output_at_10V_mV": 16.0
+      },
+      {
+        "applied_lbf": 270,
+        "force_N": 1201.019836120335,
+        "output_mV_per_V": 1.8,
+        "output_at_10V_mV": 18.0
+      },
+      {
+        "applied_lbf": 300,
+        "force_N": 1334.46648457815,
+        "output_mV_per_V": 2.0,
+        "output_at_10V_mV": 20.0
+      }
+    ]
+  },
+  "verification": "Nominal specification only; no independent applied-weight verification performed",
+  "tests": {
+    "command": "PYTHONPATH=host:/tmp/loadframe-review-tools pytest -q tests/host tests/integration tests/ui/test_operator_ui.py",
+    "passed": 149,
+    "duration_s": 123.64,
+    "additional_csv_gui_regression": "1 passed after export channel update"
+  },
+  "live_check": {
+    "connected": true,
+    "simulated": false,
+    "machine_state": "DISARMED",
+    "readings": {
+      "host_rx_utc": "2026-12-03T22:54:28.402Z",
+      "cell1_adc_raw": 506,
+      "cell2_adc_raw": 517,
+      "cell1_voltage_V": 2.4731182795698925,
+      "cell2_voltage_V": 2.5268817204301075,
+      "cell1_force_lbf": -3.2258064516128537,
+      "cell2_force_lbf": 3.225806451612905,
+      "quality_flags": 3
+    },
+    "monitor": {
+      "threshold_lbf": 200.0,
+      "basis": "absolute force before tare",
+      "fresh": true,
+      "cells": [
+        {
+          "channel": 1,
+          "force_lbf": -3.2258064516128537,
+          "direction": "tension",
+          "status": "normal",
+          "nominal": true
+        },
+        {
+          "channel": 2,
+          "force_lbf": 3.225806451612905,
+          "direction": "compression",
+          "status": "normal",
+          "nominal": true
+        }
+      ]
+    },
+    "motion_commanded": false
+  },
+  "native_session": "Existing connected session left running; no restart or disconnect performed",
+  "freecad": {
+    "version": "26.3.0",
+    "sha256": "e2028091b1e4168ce75f62f49e9a6694932f7865911a712efed1368ee96c39b2",
+    "source": "https://github.com/FreeCAD/FreeCAD/releases/download/26.3/FreeCAD_26.3-Linux-x86_64.AppImage",
+    "desktop_launcher": "/home/ian-goodfellow/Desktop/FreeCAD.desktop",
+    "launch_verified": true
+  }
+}

@@ -37,6 +37,11 @@ ControllerCore::ControllerCore() {
     memset(jogging_, 0, sizeof(jogging_));
     memset(displayZero_, 0, sizeof(displayZero_));
     memset(latestRaw_, 0, sizeof(latestRaw_));
+    memset(controlForce_, 0, sizeof(controlForce_));
+    memset(forceStart_, 0, sizeof(forceStart_));
+    memset(forceVelocity_, 0, sizeof(forceVelocity_));
+    memset(trackingSince_, 0, sizeof(trackingSince_));
+    lastForceControlUs_ = 0;
     referenceMask_ = 0;
     pendingPulseFaults_ = 0;
     pulseEnabled_ = false;
@@ -61,6 +66,13 @@ void ControllerCore::snapshot(MotionSnapshot &output) const {
             output.target[index] = pulse_[index].target;
             output.rateQ16[index] = pulse_[index].rateQ16;
         }
+    }
+}
+
+void ControllerCore::snapshotScanMotion(RawScan &output) const {
+    LF_ATOMIC {
+        output.position[0] = pulse_[0].position; output.position[1] = pulse_[1].position;
+        output.target[0] = pulse_[0].target; output.target[1] = pulse_[1].target;
     }
 }
 
@@ -141,6 +153,7 @@ void ControllerCore::emit(uint8_t code, uint64_t nowUs, uint16_t reason) {
     event.scheduled = scheduled_;
     event.acquired = acquired_;
     event.overruns = overruns_;
+    event.startForceN[0] = forceStart_[0]; event.startForceN[1] = forceStart_[1];
     eventWrite_ = (eventWrite_ + 1) % 8;
     ++eventCount_;
 }
@@ -245,6 +258,49 @@ bool ControllerCore::validRecipe(const Recipe &recipe) const {
     for (uint8_t index = 0; index < 2; ++index) {
         const AxisRecipe &axisRecipe = recipe.axes[index];
         const AxisConfiguration &configuration = axes_[index];
+        if (recipe.mode) {
+            if (recipe.mode > 3 || !isfinite(axisRecipe.centerMm)
+                || !finiteRange(axisRecipe.frequencyHz, .001f, 10)
+                || !finiteRange(axisRecipe.phaseDeg, 0, 360)
+                || !finiteRange(axisRecipe.rampS, .1f, 86400)) return false;
+            if (!(recipe.axisMask & (1U << index))) continue;
+            if (!configuration.configured || axisRecipe.centerMm < configuration.minimumMm
+                || axisRecipe.centerMm > configuration.maximumMm) return false;
+            if (recipe.mode == 3) {
+                const Calibration &cal = calibration_[index];
+                if (!cal.configured || !cal.limitsConfigured
+                    || !finiteRange(axisRecipe.forceLowN, -889.6444f, 889.6444f)
+                    || !finiteRange(axisRecipe.forceHighN, -889.6444f, 889.6444f)
+                    || axisRecipe.forceLowN >= axisRecipe.forceHighN
+                    || !finiteRange(axisRecipe.gain, .000001f, 100)
+                    || !finiteRange(axisRecipe.controlSpeed, .001f, configuration.maximumSpeedMmS)
+                    || !finiteRange(axisRecipe.trackingToleranceN, .01f, 889.6444f)
+                    || (axisRecipe.forcePolarity != -1 && axisRecipe.forcePolarity != 1)
+                    || !isfinite(axisRecipe.controlMinMm) || !isfinite(axisRecipe.controlMaxMm)
+                    || axisRecipe.controlMinMm < configuration.minimumMm
+                    || axisRecipe.controlMinMm >= axisRecipe.centerMm
+                    || axisRecipe.controlMaxMm <= axisRecipe.centerMm
+                    || axisRecipe.controlMaxMm > configuration.maximumMm
+                    || axisRecipe.forceLowN + cal.tareN <= cal.minimumForceN
+                    || axisRecipe.forceHighN + cal.tareN >= cal.maximumForceN
+                    || fabsf(axisRecipe.forceLowN + cal.tareN) > 889.6444f
+                    || fabsf(axisRecipe.forceHighN + cal.tareN) > 889.6444f) return false;
+            } else {
+                float end = axisRecipe.centerMm + axisRecipe.targetMm;
+                if (!isfinite(axisRecipe.targetMm) || end < configuration.minimumMm || end > configuration.maximumMm
+                    || fabsf(axisRecipe.targetMm) * configuration.stepsPerMm < .5f) return false;
+                float v = PI2 * .5f * axisRecipe.frequencyHz * fabsf(axisRecipe.targetMm);
+                float a = PI2 * axisRecipe.frequencyHz * v;
+                if (recipe.mode == 2) {
+                    v = PI2 * .25f * fabsf(axisRecipe.targetMm) / axisRecipe.rampS;
+                    a = PI2 * .5f * v / axisRecipe.rampS;
+                    if (axisRecipe.rampS + axisRecipe.phaseDeg / (360 * axisRecipe.frequencyHz) > recipe.durationMs * .001f) return false;
+                }
+                if (v * TRAJECTORY_SPEED_MARGIN > configuration.maximumSpeedMmS
+                    || a * TRAJECTORY_SPEED_MARGIN > configuration.accelerationMmS2) return false;
+            }
+            continue;
+        }
         // Both wire records are converted to phase accumulators below, even
         // when an axis is disabled. Reject NaN/overflow inputs before any cast.
         if (!isfinite(axisRecipe.centerMm)
@@ -276,6 +332,13 @@ float ControllerCore::phaseRadians(uint8_t index, uint64_t elapsedUs) const {
 int32_t ControllerCore::trajectoryTarget(uint8_t index, uint64_t elapsedUs) const {
     const AxisRecipe &axisRecipe = recipe_.axes[index];
     float position = axisRecipe.centerMm + axisRecipe.amplitudeMm * sinf(phaseRadians(index, elapsedUs));
+    if (recipe_.mode) {
+        uint64_t relativeUs = delayedTime(index, elapsedUs);
+        float t = relativeUs * .000001f;
+        float q = recipe_.mode == 2 ? .5f * (1 - cosf(PI2 * .5f * fminf(1, t / axisRecipe.rampS)))
+                                   : .5f * (1 - cosf(phaseRadians(index, relativeUs)));
+        position = axisRecipe.centerMm + (recipe_.mode == 3 ? 0 : axisRecipe.targetMm * q);
+    }
     int32_t steps = 0;
     if (!millimetersToSteps(index, position, steps)) return 0;
     if (steps < axes_[index].minimumSteps) steps = axes_[index].minimumSteps;
@@ -285,8 +348,66 @@ int32_t ControllerCore::trajectoryTarget(uint8_t index, uint64_t elapsedUs) cons
 
 float ControllerCore::trajectoryVelocity(uint8_t index, uint64_t elapsedUs) const {
     const AxisRecipe &axisRecipe = recipe_.axes[index];
+    if (recipe_.mode == 3) return forceVelocity_[index];
+    if (recipe_.mode) {
+        uint64_t relativeUs = delayedTime(index, elapsedUs);
+        float t = relativeUs * .000001f;
+        if (t <= 0 || (recipe_.mode == 2 && t >= axisRecipe.rampS)) return 0;
+        float omega = recipe_.mode == 2 ? PI2 * .5f / axisRecipe.rampS : PI2 * axisRecipe.frequencyHz;
+        float phase = recipe_.mode == 2 ? omega * t : phaseRadians(index, relativeUs);
+        return axisRecipe.targetMm * .5f * omega * sinf(phase) * axes_[index].stepsPerMm;
+    }
     return PI2 * axisRecipe.frequencyHz * axisRecipe.amplitudeMm * cosf(phaseRadians(index, elapsedUs))
         * axes_[index].stepsPerMm;
+}
+
+uint64_t ControllerCore::delayedTime(uint8_t index, uint64_t elapsedUs, bool includeRamp) const {
+    const AxisRecipe &a = recipe_.axes[index];
+    uint64_t delay = a.startDelayUs;
+    if (includeRamp) delay += static_cast<uint64_t>(static_cast<double>(a.rampS) * 1000000.0);
+    return elapsedUs > delay ? elapsedUs - delay : 0;
+}
+
+float ControllerCore::forceTarget(uint8_t index, uint64_t elapsedUs) const {
+    const AxisRecipe &a = recipe_.axes[index];
+    float elapsedS = elapsedUs * .000001f;
+    if (elapsedS < a.rampS) return forceStart_[index] + (a.forceLowN - forceStart_[index])
+        * .5f * (1 - cosf(PI2 * .5f * elapsedS / a.rampS));
+    float phase = phaseRadians(index, delayedTime(index, elapsedUs, true));
+    return a.forceLowN + (a.forceHighN - a.forceLowN) * .5f * (1 - cosf(phase));
+}
+
+void ControllerCore::serviceForceControl(uint64_t nowUs) {
+    // Fixed 100 Hz local feedback; DAQ rates do not change the controller tuning.
+    if (nowUs - lastForceControlUs_ < 10000) return;
+    lastForceControlUs_ = nowUs;
+    MotionSnapshot motion; snapshot(motion);
+    float elapsed = (nowUs - runStartUs_) * .000001f;
+    for (uint8_t i = 0; i < 2; ++i) {
+        if (!(recipe_.axisMask & (1U << i))) continue;
+        const AxisRecipe &a = recipe_.axes[i];
+        const Calibration &c = calibration_[i];
+        float force = c.slope * (latestRaw_[i] * adcReferenceV_ / ADC_MAX_COUNT) + c.intercept - c.tareN;
+        // One-pole 20 Hz low-pass at the fixed 100 Hz control update rate.
+        controlForce_[i] += .71539046f * (force - controlForce_[i]);
+        float error = forceTarget(i, nowUs - runStartUs_) - controlForce_[i];
+        if (elapsed >= a.rampS && fabsf(error) > a.trackingToleranceN) {
+            if (!trackingSince_[i]) trackingSince_[i] = nowUs;
+            if (nowUs - trackingSince_[i] >= 2000000) { latchFault(FAULT_FORCE_TRACKING, nowUs); return; }
+        } else trackingSince_[i] = 0;
+        float speed = limitFloat(a.gain * error * a.forcePolarity, -a.controlSpeed, a.controlSpeed);
+        int32_t lo = 0, hi = 0;
+        if (!millimetersToSteps(i, a.controlMinMm, lo) || !millimetersToSteps(i, a.controlMaxMm, hi)) {
+            latchFault(FAULT_CONFIGURATION, nowUs); return;
+        }
+        float stopSteps = velocity_[i] * velocity_[i] / (2 * axes_[i].accelerationMmS2 * axes_[i].stepsPerMm);
+        if ((speed > 0 && motion.position[i] + stopSteps >= hi)
+            || (speed < 0 && motion.position[i] - stopSteps <= lo)) {
+            latchFault(FAULT_FORCE_TRAVEL, nowUs); return;
+        }
+        forceVelocity_[i] = speed * axes_[i].stepsPerMm;
+        setTarget(i, speed > 0 ? hi : speed < 0 ? lo : motion.position[i]);
+    }
 }
 
 void ControllerCore::controlledStop(uint64_t nowUs, uint16_t reason) {
@@ -435,7 +556,7 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
         float reference = body.f32();
         if (!body.finished()) return BAD_LENGTH;
         if (!canConfigure() || acquisitionActive_) return BAD_STATE;
-        if (rate != SAMPLE_RATE_HZ) return UNSUPPORTED;
+        if (!supportedSampleRate(rate)) return UNSUPPORTED;
         if (!finiteRange(reference, 0.1f, 5.5f)) return BAD_VALUE;
         // The reference is measured AVcc, not a command to change ADC hardware reference.
         if (reference != adcReferenceV_) {
@@ -445,16 +566,26 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
         adcReferenceV_ = reference;
         return NO_ERROR;
     }
-    if (opcode == SET_RECIPE) {
+    if (opcode == SET_RECIPE || opcode == SET_TEST) {
         Recipe recipe = {};
         recipe.durationMs = body.u32();
         recipe.axisMask = body.u8();
+        if (opcode == SET_TEST) recipe.mode = body.u8();
+        if (opcode == SET_TEST && (recipe.mode < 1 || recipe.mode > 3)) return BAD_VALUE;
         for (uint8_t index = 0; index < 2; ++index) {
             AxisRecipe &configuration = recipe.axes[index];
             configuration.centerMm = body.f32();
-            configuration.amplitudeMm = body.f32();
+            if (recipe.mode) configuration.targetMm = body.f32();
+            else configuration.amplitudeMm = body.f32();
             configuration.frequencyHz = body.f32();
             configuration.phaseDeg = body.f32();
+            if (recipe.mode) {
+                configuration.rampS = body.f32();
+                configuration.forceLowN = body.f32(); configuration.forceHighN = body.f32();
+                configuration.gain = body.f32(); configuration.controlSpeed = body.f32();
+                configuration.controlMinMm = body.f32(); configuration.controlMaxMm = body.f32();
+                configuration.trackingToleranceN = body.f32(); configuration.forcePolarity = body.i8();
+            }
             if (isfinite(configuration.phaseDeg)) {
                 configuration.phaseDeg = fmodf(configuration.phaseDeg, 360.0f);
                 if (configuration.phaseDeg < 0) configuration.phaseDeg += 360;
@@ -466,7 +597,8 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
         for (uint8_t index = 0; index < 2; ++index) {
             AxisRecipe &configuration = recipe.axes[index];
             configuration.frequencyQ32 = static_cast<uint64_t>(static_cast<double>(configuration.frequencyHz) * Q32 + 0.5);
-            configuration.initialPhaseQ32 = static_cast<uint32_t>(static_cast<double>(configuration.phaseDeg) / 360.0 * Q32);
+            configuration.initialPhaseQ32 = recipe.mode ? 0 : static_cast<uint32_t>(static_cast<double>(configuration.phaseDeg) / 360.0 * Q32);
+            configuration.startDelayUs = recipe.mode ? static_cast<uint64_t>(static_cast<double>(configuration.phaseDeg) * 1000000.0 / (360.0 * configuration.frequencyHz)) : 0;
         }
         recipe.configured = true;
         recipe_ = recipe;
@@ -589,6 +721,12 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
             if (error < -1 || error > 1) return NOT_READY;
         }
         runStartUs_ = nowUs;
+        lastForceControlUs_ = nowUs;
+        for (uint8_t i = 0; i < 2; ++i) {
+            forceStart_[i] = calibration_[i].slope * (latestRaw_[i] * adcReferenceV_ / ADC_MAX_COUNT)
+                            + calibration_[i].intercept - calibration_[i].tareN;
+            controlForce_[i] = forceStart_[i]; forceVelocity_[i] = 0; trackingSince_[i] = 0;
+        }
         lastTrajectoryUs_ = nowUs;
         lastVelocityUs_ = nowUs;
         state_ = RUNNING;
@@ -651,11 +789,12 @@ void ControllerCore::service(uint64_t nowUs, uint8_t activeInterlocks) {
     if (faults_) return;
     if (state_ == RUNNING && nowUs - runStartUs_ >= static_cast<uint64_t>(recipe_.durationMs) * 1000)
         controlledStop(nowUs, 1);
+    if (state_ == RUNNING && recipe_.mode == 3) serviceForceControl(nowUs);
     if (state_ == RUNNING && nowUs - lastTrajectoryUs_ >= TRAJECTORY_UPDATE_US) {
         lastTrajectoryUs_ = nowUs;
         uint64_t elapsed = nowUs - runStartUs_;
         for (uint8_t index = 0; index < 2; ++index)
-            if (recipe_.axisMask & (1U << index)) setTarget(index, trajectoryTarget(index, elapsed));
+            if (recipe_.mode != 3 && (recipe_.axisMask & (1U << index))) setTarget(index, trajectoryTarget(index, elapsed));
     }
     if (nowUs - lastVelocityUs_ < VELOCITY_UPDATE_US) return;
     uint64_t elapsedUs = nowUs - lastVelocityUs_;
@@ -678,7 +817,7 @@ void ControllerCore::service(uint64_t nowUs, uint8_t activeInterlocks) {
         if (enabled_ && axes_[index].configured && error) {
             if (state_ == RUNNING && (recipe_.axisMask & (1U << index))) {
                 float feedForward = trajectoryVelocity(index, nowUs - runStartUs_);
-                desired = limitFloat(feedForward + static_cast<float>(error) * 100.0f, -maximum, maximum);
+                desired = limitFloat(feedForward + (recipe_.mode == 3 ? 0 : static_cast<float>(error) * 100.0f), -maximum, maximum);
             } else {
                 maximum = fminf(maximum, manualSpeed_[index]);
                 float braking = sqrtf(2.0f * acceleration * static_cast<float>(error < 0 ? -error : error));
@@ -758,7 +897,7 @@ void ControllerCore::writeCapabilities(Writer &writer) const {
     writer.u8(2);
     writer.u8(INTERLOCK_PROFILE_CONFIGURED ? 1 : 0);
     writer.u16(SAMPLE_RATE_HZ);
-    writer.u16(SAMPLE_RATE_HZ);
+    writer.u16(MAX_SAMPLE_RATE_HZ);
     writer.u16(sampleRate_);
     writer.f32(adcReferenceV_);
     writer.u32(MAX_STEP_SPS);
@@ -766,7 +905,7 @@ void ControllerCore::writeCapabilities(Writer &writer) const {
     // Bits 0..6: DAQ, manual, sine, interlocks, clock, calibration, reference.
     // Bit 7: travel contacts are NO; a monitored stop auxiliary is always NC.
     // Bit 8: physical E-stop is external; no auxiliary input is monitored.
-    writer.u32(0x7f | (LIMIT_SWITCHES_NORMALLY_CLOSED ? 0x00 : 0x80)
+    writer.u32(0x7f | 0x600 | (LIMIT_SWITCHES_NORMALLY_CLOSED ? 0x00 : 0x80)
                    | (MONITOR_ESTOP_AUXILIARY ? 0x00 : 0x100));
     writer.u8((axes_[0].configured ? 1 : 0) | (axes_[1].configured ? 2 : 0));
     writer.u8((calibration_[0].configured ? 1 : 0) | (calibration_[1].configured ? 2 : 0));

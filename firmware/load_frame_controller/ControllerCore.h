@@ -20,6 +20,7 @@ public:
     PulseOutput pulseTick(uint8_t activeInterlocks);
     /** Snapshot ISR-owned fields atomically. */
     void snapshot(MotionSnapshot &output) const;
+    void snapshotScanMotion(RawScan &output) const;
     /** Process a completed scan and enforce local force limits. */
     uint16_t acceptSample(const RawScan &scan);
     /** Seal final counts after ADC and scan queues drain. */
@@ -72,6 +73,8 @@ private:
     uint16_t latestRaw_[2], qualityFlags_, stoppingReason_;
     DeviceEvent events_[8];
     uint8_t eventRead_, eventWrite_, eventCount_;
+    float controlForce_[2], forceStart_[2], forceVelocity_[2];
+    uint64_t trackingSince_[2], lastForceControlUs_;
 
     bool allStationary() const;
     bool canConfigure() const;
@@ -81,6 +84,9 @@ private:
     bool validRecipe(const Recipe &recipe) const;
     int32_t trajectoryTarget(uint8_t index, uint64_t elapsedUs) const;
     float trajectoryVelocity(uint8_t index, uint64_t elapsedUs) const;
+    float forceTarget(uint8_t index, uint64_t elapsedUs) const;
+    uint64_t delayedTime(uint8_t index, uint64_t elapsedUs, bool includeRamp = false) const;
+    void serviceForceControl(uint64_t nowUs);
     float phaseRadians(uint8_t index, uint64_t elapsedUs) const;
     void haltAxis(uint8_t index);
     void haltAll();

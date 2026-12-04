@@ -33,4 +33,8 @@ inline constexpr uint8_t OCF3A = 1, WGM32 = 3, CS31 = 1, OCIE3A = 1;
 #define _BV(bit) (1U << (bit))
 extern volatile uint8_t PORTH, PORTB, TCCR3A, TCCR3B, TIFR3, TIMSK3;
 extern volatile uint16_t TCNT3, OCR3A;
+inline constexpr uint8_t INPUT=0,A0=54,A1=55,ADC0D=0,ADC1D=1,REFS0=6,ADEN=7,ADIE=3,
+    ADPS2=2,ADPS1=1,ADPS0=0,OCF5A=1,WGM52=3,CS51=1,CS50=0,OCIE5A=1,ADSC=6;
+extern volatile uint8_t DIDR0,ADMUX,ADCSRB,ADCSRA,TCCR5A,TCCR5B,TIMSK5,TIFR5;
+extern volatile uint16_t TCNT5,OCR5A,ADC;
 void digitalWrite(uint8_t pin, uint8_t level);

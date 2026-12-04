@@ -105,6 +105,22 @@ void codec_tests() {
     assert(!cobsDecode(reinterpret_cast<const uint8_t *>("\3\1"), 2, decoded, sizeof(decoded)));
     uint8_t tiny[1]; Writer overflow(tiny, sizeof(tiny)); overflow.u32(123); assert(!overflow.ok && overflow.length == 1);
     Reader empty(nullptr, 0); empty.u32(); assert(!empty.ok);
+    // Compression retains all raw fields. Large jumps/state changes force a
+    // fresh complete record rather than truncating or inventing a difference.
+    DeltaBatch batch;
+    auto sample=[](uint32_t seq,uint64_t us,int32_t position,uint8_t state=0){
+        std::array<uint8_t,39> bytes{};Writer w(bytes.data(),bytes.size());
+        w.u32(7);w.u32(seq);w.u64(us);w.u16(501);w.u16(702);
+        w.i32(position);w.i32(-position);w.i32(position+10);w.i32(-position-10);w.u8(state);w.u16(3);return bytes;
+    };
+    auto a=sample(0xffffffff,86400000000ULL,1000), b=sample(0,86400002000ULL,1007);
+    assert(batch.append(a.data(),a.size())&&batch.append(b.data(),b.size()));
+    assert(batch.count()==2&&batch.packet.length==52);
+    Reader dr(batch.packet.payload+40,12);assert(dr.u16()==501&&dr.u16()==702);
+    assert(dr.i8()==7&&dr.i8()==-7&&dr.i8()==7&&dr.i8()==-7&&dr.u8()==20&&dr.u8()==0&&dr.u16()==3&&dr.finished());
+    auto jump=sample(1,86400004000ULL,9000);assert(!batch.append(jump.data(),jump.size()));
+    assert(batch.count()==2);batch.clear();assert(batch.append(jump.data(),jump.size()));
+    auto changed=sample(2,86400006000ULL,9001,3);assert(batch.append(changed.data(),changed.size()));
 }
 
 void state_and_input_tests() {
@@ -112,7 +128,7 @@ void state_and_input_tests() {
     assert(f.command(ENABLE) == NOT_READY);
     f.axes();
     assert(f.command(MOVE, [](Writer &w) { w.u8(1); w.f32(1); w.f32(1); }) == BAD_STATE);
-    assert(f.command(SET_ACQUISITION, [](Writer &w) { w.u16(500); w.f32(5); }) == UNSUPPORTED);
+    assert(f.command(SET_ACQUISITION, [](Writer &w) { w.u16(400); w.f32(5); }) == UNSUPPORTED);
     assert(f.command(SET_AXIS, [](Writer &w) { w.u8(1); w.f32(std::numeric_limits<float>::quiet_NaN()); }) == BAD_LENGTH);
     assert(f.command(SET_AXIS, [](Writer &w) {
         w.u8(1); w.f32(std::numeric_limits<float>::quiet_NaN());
@@ -281,7 +297,67 @@ void physical_contact_polarity_tests() {
     assert(interlocksFromPinLevels(0x1f, 0x1f) == 0x1f);
 }
 
+ErrorCode guidedRecipe(Fixture &f, uint8_t mode, float target=.5f, float high=10,
+                       float gain=.01f, float speed=.1f, float tolerance=10,
+                       int8_t polarity=1, float bound=1) {
+    return f.command(SET_TEST, [=](Writer &w) {
+        w.u32(5000); w.u8(3); w.u8(mode);
+        for (uint8_t i=0;i<2;++i) {
+            w.f32(0); w.f32(target); w.f32(.2f); w.f32(i?180:0);
+            w.f32(.5f); w.f32(0); w.f32(high); w.f32(gain); w.f32(speed);
+            w.f32(-bound); w.f32(bound); w.f32(tolerance); w.u8(static_cast<uint8_t>(polarity));
+        }
+    });
+}
+
+void guided_test_and_force_feedback_tests() {
+    for (uint16_t rate : {100,200,250,500}) {
+        Fixture f;
+        assert(f.command(SET_ACQUISITION,[=](Writer &w){w.u16(rate);w.f32(5);})==NO_ERROR);
+        assert(f.core.sampleRate()==rate);
+    }
+    for (uint8_t mode : {1,2}) {
+        Fixture f;f.ready();
+        assert(guidedRecipe(f,mode,.1f)==NO_ERROR);
+        assert(f.core.trajectoryTarget(0,0)==0 && f.core.trajectoryTarget(1,0)==0);
+        assert(f.core.trajectoryVelocity(0,0)==0);
+        assert(f.core.trajectoryTarget(1,1000000)==0); // axis 2 waits 2.5 seconds
+        if(mode==2) assert(f.core.trajectoryTarget(0,500000)==40);
+        else assert(f.core.trajectoryTarget(0,2500000)==40);
+    }
+    // No wrap or loss of millisecond phase resolution at 24 hours.
+    { Fixture f;f.ready();assert(guidedRecipe(f,1)==NO_ERROR);
+      for(uint64_t us : {4294967296ULL,86399997000ULL,86400000000ULL}) {
+        double angle=2*std::acos(-1.0)*std::fmod(us*1e-6*static_cast<double>(f.core.recipe_.axes[0].frequencyHz),1.0);
+        assert(std::abs(f.core.trajectoryTarget(0,us)-std::lround(200*.5*(1-std::cos(angle))))<=1);
+      }
+    }
+    for(int8_t polarity : {-1,1}) {
+        Fixture f;f.ready();assert(guidedRecipe(f,3,.5f,10,.1f,.1f,20,polarity)==NO_ERROR);
+        assert(f.command(ARM,[](Writer &w){w.u32(91);})==NO_ERROR);
+        assert(f.command(RUN_START)==NO_ERROR);
+        f.advance(1200000);
+        assert(!f.core.faults());
+        assert(f.motion().position[0]*polarity>0); // local measured error drives the observed polarity
+        assert(f.core.forceTarget(1,1200000)==0); // delayed second cycle holds the lower load target
+        f.raw[0]=1000;f.sample();assert(f.core.faults()&FAULT_OVERFORCE); // raw protection bypasses smoothing
+    }
+    { Fixture f;f.ready();assert(guidedRecipe(f,3,.5f,50,.1f,.05f,.01f)==NO_ERROR);
+      assert(f.command(ARM,[](Writer &w){w.u32(92);})==NO_ERROR);assert(f.command(RUN_START)==NO_ERROR);
+      f.advance(3500000);assert(f.core.faults()&FAULT_FORCE_TRACKING);
+    }
+    { Fixture f;f.ready();assert(guidedRecipe(f,3,.5f,50,1,.5f,100,1,.01f)==NO_ERROR);
+      assert(f.command(ARM,[](Writer &w){w.u32(93);})==NO_ERROR);assert(f.command(RUN_START)==NO_ERROR);
+      f.advance(1500000);assert(f.core.faults()&FAULT_FORCE_TRAVEL);
+    }
+    { Fixture f;f.ready();assert(guidedRecipe(f,3,.5f,100)==BAD_VALUE); // independent stop limit is 100 N
+      assert(guidedRecipe(f,3,.5f,10,.1f,.1f,10,0)==BAD_VALUE);
+      assert(guidedRecipe(f,3,.5f,10,.1f,.1f,10,1,20)==BAD_VALUE);
+    }
+}
+
 int main() {
+    guided_test_and_force_feedback_tests();
     physical_contact_polarity_tests();
     codec_tests(); state_and_input_tests(); jog_zero_and_protection_tests();
     watchdog_and_force_tests(); pulse_spacing_and_rounding_tests(); long_run_and_schema_tests();
