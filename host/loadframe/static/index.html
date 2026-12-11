@@ -21,12 +21,11 @@
 <div id="load-monitor-summary" class="load-monitor-summary" role="status" hidden></div>
 <section id="filter-info" class="filter-info" hidden><label>Live force view<select id="force-signal-view"><option value="filtered">Filtered · 25 Hz</option><option value="raw">Raw · unfiltered</option><option value="both">Filtered + raw</option></select></label><div><strong id="filter-label">25 Hz force filtering enabled</strong><small id="filter-description">Raw and filtered measurements are saved together in each test's samples_*.csv files.</small></div></section>
 <nav class="tabs" aria-label="Load frame workspace">
-  <button class="tab active" data-page="test" aria-current="page">Test setup</button>
-  <button class="tab" data-page="position">Position actuators</button>
-  <button class="tab" data-page="calibration">Calibrate load cells</button>
+  <button class="tab" data-page="position">1. Prepare frame</button>
+  <button class="tab active" data-page="test" aria-current="page">2. Test setup</button>
   <button class="tab" data-page="run">Live test</button>
   <button class="tab" data-page="results">Results</button>
-  <button class="tab" data-page="settings">Machine setup</button>
+  <button class="tab utility-tab" data-page="settings">Settings</button>
 </nav>
 <main>
   <section class="page" id="page-test">
@@ -132,7 +131,7 @@
       <div class="section-title"><h2>Default for both cells · ±300 lbf</h2><span class="badge">Nominal specification</span></div>
       <p><strong>0 V = −300 lbf tension · 2.5 V = zero · 5 V = +300 lbf compression.</strong> Force (lbf) = 120 × (voltage − 2.5).</p>
       <p class="small">Arduino inputs: A0 for cell 1, A1 for cell 2, with a shared GND. The conditioner must physically output 2.5 V at zero load. Its raw 2 mV/V bridge output (20 mV at 10 V excitation and 300 lbf) must be conditioned before reaching the Arduino.</p>
-      <p class="small">The preset supplies nominal live readings when no saved calibration is active. It does not count as a captured or independently verified calibration. Saved verified calibrations take priority. The warning appears above 200 lbf in either direction before tare; configured force stop limits are separate.</p>
+      <p class="small">The default calibration is available for live readings, positioning, and tests when no saved calibration is active. Its force values remain nominal / unverified; calibrating with known weights improves measurement accuracy. Saved verified calibrations take priority. The warning appears above 200 lbf in either direction before tare; configured force stop limits are separate.</p>
       <details><summary>View nominal voltage / force reference table</summary><div class="table-wrap"><table><thead><tr><th>Conditioned voltage (V)</th><th>Force (lbf)</th><th>Force (N)</th><th>Direction</th></tr></thead><tbody id="nominal-reference-rows"></tbody></table></div><p class="small muted">Reference specification only. ADC rail readings at 0 and 5 V are flagged as saturated, rather than reported as a precise load.</p></details>
     </section>
     <section class="panel calibration-state-panel"><div class="section-title"><h2>Calibration and display zero</h2><div class="button-row"><button class="secondary" id="cal-clear-tares">Clear both force tares</button><button class="secondary" id="cal-reset-defaults">Restore both nominal defaults</button></div></div><p id="cal-conversion-summary" class="small"></p><p class="small muted">Tare uses a stable averaged reading. Activating a different calibration clears that cell's old tare. Restoring defaults backs up both profiles and reconnects the controller; machine references must then be re-established.</p><p id="cal-reset-backup" class="path small"></p></section>
@@ -172,5 +171,6 @@
 <script src="/app.js"></script>
 <script src="/test-setup.js"></script>
 <script src="/results.js"></script>
+<script src="/workspace.js"></script>
 </body>
 </html>

@@ -120,6 +120,7 @@ async function command(action, parameters = {}, success = '') {
 }
 function safeAction(fn) { return (...args) => Promise.resolve().then(() => fn(...args)).catch(error => note(error.message || 'The operation could not be completed.', true)); }
 function showPage(name) {
+  if (name === 'calibration' && window.WorkspaceUI) { name = 'settings'; $('load-cell-settings').open = true; refreshSavedCalibrations().catch(() => {}); }
   if (name !== 'position') stopPositioning();
   document.querySelectorAll('.page').forEach(page => { page.hidden = page.id !== `page-${name}`; });
   document.querySelectorAll('.tab').forEach(tab => {
@@ -228,7 +229,7 @@ function renderUnloadedCheck() {
   text('manual-profile-summary', `${microsteps === 1 ? 'Full-step' : '8× microstepping'} · maximum ${maximumRate.toLocaleString()} full steps/s · acceleration ${compact(acceleration)} steps/s²`);
   disabled($('manual-resolution'), active || manualPending || operation.moving);
   disabled($('manual-acceleration'), active || manualPending || operation.moving);
-  if (!positionMode && operation.connected) positionMode = (machine.calibrations || []).every(cal => cal?.ready && cal?.calibration_id) ? 'distance' : 'steps';
+  if (!positionMode && operation.connected) positionMode = (machine?.machine?.reference_mask === 3 && !machine?.mechanical_setup_required) ? 'distance' : 'steps';
   if (active) positionMode = 'steps';
   const stepsView = (positionMode || 'steps') === 'steps', motion = session.motion;
   $('position-mode-steps').setAttribute('aria-pressed', String(stepsView));
@@ -244,11 +245,13 @@ function renderUnloadedCheck() {
   if (stepsView) $('position-readiness').hidden = true;
   $('unloaded-banner').hidden = !active;
   text('unloaded-banner', 'Manual motor-step control · force and physical travel limits are not verified');
-  text('manual-enable', active ? 'Disable manual control' : 'Enable manual control');
+  text('manual-enable', active ? 'Exit step controls · keep holding' : 'Enable step controls');
   disabled($('manual-enable'), !operation.connected || manualPending || (!active && (operation.faulted || operation.moving || !!machine?.capture?.active || !profileValid)));
   text('manual-session-state', manualPending ? 'Updating controls…' : !operation.connected ? 'Connection unavailable' : operation.faulted ? 'Fault · reset required' : active ? operation.moving ? 'Manual motion active' : 'Motors enabled · holding' : 'Controls disabled');
   $('manual-session-state').classList.toggle('enabled', active);
   text('manual-session-note', active ? 'Hold Jog In / Out to move; release to stop. Step In / Out moves the entered amount once. Stop Motion stops both axes and keeps holding enabled.' : 'Enable controls after reading the warning. Confirm the driver resolution and acceleration below; distance calibration is not required.');
+  const acquisitionTooFast = (machine?.machine?.rate_hz ?? 100) > (machine?.capabilities?.maximum_motion_rate_hz ?? 500);
+  if (acquisitionTooFast) text('manual-session-note', 'Apply 100, 200 or 250 Hz in Test setup before moving. 500 Hz is available for stationary live readings only.');
   for (const axis of [1, 2]) {
     if (manualSpeeds[manualSelection[axis]] > maximumRate) manualSelection[axis] = 'slow';
     const offset = active && operation.connected ? (Number(machine.machine[`position${axis}_steps`]) - session.origin_steps[axis - 1]) / session.microsteps : null;
@@ -256,7 +259,7 @@ function renderUnloadedCheck() {
     const input = $(`manual-amount-${axis}`), amount = Number(input.value), valid = input.value.trim() !== '' && Number.isInteger(amount) && amount >= 1 && amount <= 1000;
     input.classList.toggle('invalid', !valid);
     text(`manual-amount-note-${axis}`, valid ? `${amount} full motor steps = ${amount * microsteps} STEP pulses · ${manualSpeeds[manualSelection[axis]]} steps/s.` : 'Enter a whole number from 1 to 1,000 full motor steps.');
-    const baseBlocked = !active || !operation.connected || operation.faulted || manualPending || operation.automatic;
+    const baseBlocked = !active || !operation.connected || operation.faulted || manualPending || operation.automatic || acquisitionTooFast;
     disabled(input, operation.moving || manualPending);
     document.querySelectorAll(`.manual-speed[data-axis="${axis}"]`).forEach(button => {
       const rate = manualSpeeds[button.dataset.speed];
@@ -282,7 +285,7 @@ $('manual-enable').addEventListener('click', safeAction(async () => {
   if (manualPending) return;
   if (machine?.manual_steps?.enabled) {
     stopAllJogs(); manualPending = true; renderUnloadedCheck();
-    try { await command('manual_disable', {}, 'Manual controls disabled; motor holding released.'); }
+    try { await command('manual_disable', {}, 'Step controls closed; motor holding remains enabled. Confirm physical references before a test.'); positionMode = 'distance'; }
     finally { manualPending = false; renderUnloadedCheck(); }
     return;
   }
@@ -328,7 +331,7 @@ function confirmAction(title, message, accept = 'Continue') {
 }
 async function confirmSetup(label, always = false) {
   if (!always && !machine?.machine?.enabled) return true;
-  return confirmAction(label, 'This setup change disables both motor drivers and clears their physical references. Support the fixture as required before continuing. Set both physical references again afterward. Distance zero and force tare are separate operations.', 'Continue with setup');
+  return confirmAction(label, 'This changes reference or calibration assumptions. Motor holding stays enabled. Confirm affected physical references again afterward. Distance zero and force tare are separate operations.', 'Continue with setup');
 }
 function draftProblems() {
   if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') return window.TestSetupUI.problems();
@@ -351,14 +354,23 @@ function draftProblems() {
 }
 function renderDraftStatus() {
   const errors = draftProblems(), state = activity();
+  const stops = [1, 2].map(n => [Number($(`force-min-${n}`).value), Number($(`force-max-${n}`).value)]);
+  const stopHeading = document.querySelector('.force-limit-details > summary');
+  if (stops.flat().every(Number.isFinite)) stopHeading.textContent = stops[0][0] === stops[1][0] && stops[0][1] === stops[1][1]
+    ? `Force stops before tare: ${format(stops[0][0]/4.44822161526,1)} to ${format(stops[0][1]/4.44822161526,1)} lbf (${compact(stops[0][0])} to ${compact(stops[0][1])} N) · edit`
+    : 'Force stops before tare · ' + stops.map(([lo, hi], i) => `cell ${i+1}: ${format(lo/4.44822161526,1)} to ${format(hi/4.44822161526,1)} lbf`).join(' · ');
   document.querySelectorAll('.specimen-test-fields input,.specimen-test-fields select').forEach(element => { element.classList.remove('invalid'); delete element.dataset.draftInvalid; });
   for (const id of [1, 2].flatMap(n => [`axis-${n}-center`, `axis-${n}-amplitude`, `axis-${n}-frequency`, `force-min-${n}`, `force-max-${n}`])) { $(id)?.classList.remove('invalid'); if ($(id)) delete $(id).dataset.draftInvalid; }
   for (const error of errors) for (const id of error.fields || []) if ($(id)) { $(id).dataset.draftInvalid = 'true'; $(id).classList.add('invalid'); }
   $('draft-errors').replaceChildren(); errors.forEach(error => { const p = document.createElement('p'); p.textContent = error.message; $('draft-errors').append(p); }); $('draft-errors').hidden = !errors.length;
-  const checks = (machine?.readiness || []).filter(item => item.code !== 'recipe' && (item.code !== 'test_setup' || $('test-control-mode').value === machine?.recipe?.control_mode)).map(item => item.code === 'connection' && !uiAvailable ? {...item, ready: false, message: 'Application connection lost; controller status is unknown'} : item);
+  // Validate the displayed draft, rather than an older recipe bound to old zeros.
+  const checks = (machine?.readiness || []).filter(item => !['recipe', 'test_setup', 'motion_rate'].includes(item.code)).map(item => item.code === 'connection' && !uiAvailable ? {...item, ready: false, message: 'Application connection lost; controller status is unknown'} : item);
+  const maxMotionRate = machine?.capabilities?.maximum_motion_rate_hz ?? 500;
+  checks.push({ready: Number($('sample-rate').value) <= maxMotionRate, message: Number($('sample-rate').value) <= maxMotionRate ? 'Selected rate supports actuator motion' : `Choose ${maxMotionRate} Hz or lower for a moving test; 500 Hz is stationary live acquisition only`});
   if (window.TestSetupUI && $('test-control-mode').value !== 'position_sine') checks.push(...window.TestSetupUI.checks());
   checks.push({ready: !errors.length, message: errors.length ? 'Correct the highlighted next-test settings' : 'Next-test motion and force limits are valid'});
   renderChecklist('readiness', checks);
+  if (window.WorkspaceUI) window.WorkspaceUI.renderChecks(checks);
   $('start-test').disabled = !state.connected || state.moving || !checks.every(item => item.ready);
   text('recipe-status', state.automatic ? 'Next test draft · active test unchanged' : recipeDirty ? 'Next test · edited settings' : 'Next test settings');
   const active = machine?.recipe;
@@ -616,7 +628,7 @@ function renderChecklist(containerId, entries) {
   const container = $(containerId), key = JSON.stringify(entries || []);
   if (container.dataset.entries === key) return;
   container.dataset.entries = key; container.replaceChildren();
-  for (const entry of entries || []) { const span = document.createElement('span'); span.className = `ready-item${entry.neutral ? ' neutral' : entry.ready ? '' : ' blocked'}`; span.textContent = entry.message || entry.code; container.append(span); }
+  for (const entry of entries || []) { const span = document.createElement('span'); span.className = `ready-item${entry.neutral ? ' neutral' : entry.ready ? entry.warning ? ' warning' : '' : ' blocked'}`; span.textContent = entry.message || entry.code; container.append(span); }
 }
 function faultMessages(mask) {
   const definitions = [
@@ -819,7 +831,7 @@ function updateState(value) {
       if (c.acceleration_mm_s2 != null) $(`machine-${i}-accel`).value = c.acceleration_mm_s2;
       $(`machine-${i}-invert`).checked = !!c.invert_direction;
     });
-    if (!connected) showPage('settings');
+    if (!connected) showPage(window.WorkspaceUI ? 'position' : 'settings');
     refreshPresets().catch(() => {});
   }
   if (!$('adc-reference').dataset.dirty && document.activeElement !== $('adc-reference')) $('adc-reference').value = Number(value.capabilities?.adc_reference_V ?? connection.capabilities?.adc_reference_V ?? 5).toFixed(3);
@@ -858,8 +870,8 @@ $('connect-device').addEventListener('click', safeAction(async () => {
   try {
     await command('connect', {mode, port}, mode === 'simulation' ? 'Virtual load frame connected. All motion and loads are simulated.' : 'Arduino Mega connected.');
     if (machine?.recipe) loadRecipe(machine.recipe, {restoring: true});
-    if (activity().faulted) { showPage('settings'); note('Arduino Mega connected. Motion is blocked; review the protection and machine status below.', true); }
-    else showPage('test');
+    if (activity().faulted) { showPage('position'); note('Arduino Mega connected. Motion is blocked; review the protection and machine status below.', true); }
+    else showPage('position');
   } finally { connectionPending = null; if (machine) updateState(machine); else connectionControls(); }
 }));
 $('device-mode').addEventListener('change', connectionControls);

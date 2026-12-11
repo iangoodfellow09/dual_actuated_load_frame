@@ -60,6 +60,7 @@ class Opcode(IntEnum):
     SET_ACQ = 15
     SET_RECIPE = 16
     SET_TEST = 17
+    CLEAR_REFERENCES = 18
     ENABLE = 20
     DISABLE = 21
     MOVE = 22
@@ -153,6 +154,8 @@ def decode_capabilities(payload: bytes) -> dict:
     # Firmware v1 currently advertises a single qualified profile, not an arbitrary range.
     result["supported_rates_hz"] = ([rate for rate in (100, 200, 250, 500, 1000) if rate <= result["maximum_rate_hz"]] if result["feature_flags"] & 0x400 else [result["maximum_rate_hz"]])
     result["test_control_supported"] = bool(result["feature_flags"] & 0x200)
+    result["held_setup_supported"] = bool(result["feature_flags"] & 0x800)
+    result["maximum_motion_rate_hz"] = 250 if result["feature_flags"] & 0x1000 else result["maximum_rate_hz"]
     result["experimental_rates_hz"] = [rate for rate in result["supported_rates_hz"] if rate > 100]
     return result
 

@@ -1,0 +1,45 @@
+{
+  "starts_disconnected": true,
+  "browser_errors": [],
+  "run": {
+    "run_id": "9d9c1c5d-7c8c-4844-ac44-54bcfaddd492",
+    "directory": "/tmp/loadframe portability review/runs/2026-12-07_141748_Load_frame_test_9d9c1c5d",
+    "rows": 201,
+    "queue_depth": 0,
+    "queue_capacity": 4096,
+    "error": null,
+    "closed": true,
+    "writer_closed": true,
+    "gaps": 0,
+    "status": "complete",
+    "termination_reason": "Programmed duration completed",
+    "active": false,
+    "phase": "Complete",
+    "rows_written": 201,
+    "elapsed_s": 1.999738,
+    "duration_s": 2.0,
+    "specimen": "Load frame test"
+  },
+  "relocated_application": "/tmp/loadframe portability review/load-frame-linux-2026-12-07",
+  "raw_and_filtered_csv": true,
+  "real_browser_close_cleanup": {
+    "launcher_exit_code": 0,
+    "private_token_removed": true,
+    "profile_removed": true,
+    "service_stopped": true
+  },
+  "date": "2026-12-07",
+  "platform": "Ubuntu 24.04 graphical desktop; Debian not independently tested",
+  "hardware_used": false,
+  "tests": {
+    "command": "python3 -m pytest -q tests/integration/test_launcher.py tests/integration/test_linux_transfer.py",
+    "passed": 12
+  },
+  "package": {
+    "filename": "load-frame-linux-2026-12-07.zip",
+    "bytes": 341101,
+    "sha256": "852b389a7cfb2cf4fbb630db66ada6952d25bf75cec02e26e965feaacf257fb0",
+    "manifest_files_verified": 74,
+    "packaged_application_matches_relocated_test": true
+  }
+}

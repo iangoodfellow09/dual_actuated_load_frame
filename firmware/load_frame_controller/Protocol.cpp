@@ -87,9 +87,12 @@ void Writer::bytes(const uint8_t *data, size_t size) {
 uint16_t crc16(const uint8_t *data, size_t length) {
     uint16_t crc = 0xffff;
     for (size_t index = 0; index < length; ++index) {
-        crc ^= static_cast<uint16_t>(data[index]) << 8;
-        for (uint8_t bit = 0; bit < 8; ++bit)
-            crc = crc & 0x8000 ? static_cast<uint16_t>((crc << 1) ^ 0x1021) : static_cast<uint16_t>(crc << 1);
+        // Algebraically identical CCITT-FALSE update, without eight branchy
+        // bit iterations for every transmitted byte on the 16 MHz Mega.
+        uint8_t x = static_cast<uint8_t>(crc >> 8) ^ data[index];
+        x ^= x >> 4;
+        crc = static_cast<uint16_t>((crc << 8) ^ (static_cast<uint16_t>(x) << 12)
+            ^ (static_cast<uint16_t>(x) << 5) ^ x);
     }
     return crc;
 }

@@ -53,7 +53,9 @@ void updateMotorEnables() {
 
 /** Fixed service tick: all pin operations are direct, bounded register writes. */
 void servicePulseInterrupt() {
-    // Falling edges first: previous STEP high lasts one timer tick.
+    // Each STEP pulse is completed inside this bounded ISR. A 5 kHz service
+    // can therefore emit 5,000 pulses/s without spending 10 kHz ISR overhead
+    // on alternate falling edges, leaving CPU time for 500 Hz ADC/UART work.
     PORTH &= ~_BV(PH5);  // Mega D8.
     PORTB &= ~_BV(PB5);  // Mega D11.
     const uint32_t previous = clockLow;
@@ -67,6 +69,15 @@ void servicePulseInterrupt() {
     if (directions & 2) PORTB |= _BV(PB6); else PORTB &= ~_BV(PB6);  // D12.
     if (pulse.steps & 1) PORTH |= _BV(PH5);
     if (pulse.steps & 2) PORTB |= _BV(PB5);
+    if (pulse.steps) {
+#if defined(__AVR__)
+        __builtin_avr_delay_cycles(F_CPU / 1000000UL * STEP_HIGH_US);
+#else
+        delayMicroseconds(STEP_HIGH_US); // native GPIO timing observation
+#endif
+        PORTH &= ~_BV(PH5);
+        PORTB &= ~_BV(PB5);
+    }
 }
 }
 

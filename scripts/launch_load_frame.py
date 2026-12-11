@@ -133,6 +133,47 @@ def browser_debug_port(value: str) -> int:
     return port
 
 
+def browser_command(url: str, runtime: Path, executable: str | None = None,
+                    debug_port: int | None = None) -> tuple[list[str], Path]:
+    """Own an isolated browser window so closing it stops/saves the service.
+
+    The portable Linux distribution uses this same operator interface without
+    needing LabVIEW or a machine-specific compiled bootstrap path.
+    """
+    browser = executable or next((found for name in ("google-chrome", "google-chrome-stable",
+        "chromium", "chromium-browser", "firefox") if (found := shutil.which(name))), None)
+    if not browser or not Path(browser).is_file() or not os.access(browser, os.X_OK):
+        raise RuntimeError("Install Google Chrome, Chromium or Firefox, then open Load Frame again.")
+    firefox = "firefox" in Path(browser).name.lower()
+    # Ubuntu's Snap wrappers cannot use arbitrary /run/user profile paths.
+    snap_name = "firefox" if firefox else "chromium"
+    snap = (str(Path(browser)).startswith("/snap/") or
+            Path(browser).name in {"firefox", "chromium", "chromium-browser"}
+            and Path(f"/snap/{snap_name}/current").exists())
+    parent = private_directory(Path.home() / "snap" / snap_name / "common" / "loadframe") if snap else runtime
+    profile = private_directory(Path(tempfile.mkdtemp(prefix="browser-", dir=parent)))
+    # Keep the session token out of process arguments and shell history. The
+    # private launch file can be opened only by this desktop account.
+    launch_file = profile / 'start.html'
+    atomic_private(launch_file, '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta http-equiv="refresh" content="0;url=' + html.escape(url, quote=True)
+        + '"><title>Load Frame</title></head><body>Opening Load Frame…</body></html>\n')
+    start_url = launch_file.as_uri()
+    if firefox:
+        if debug_port:
+            shutil.rmtree(profile)
+            raise RuntimeError("Browser debugging requires Chrome or Chromium; Firefox can run normally without that option.")
+        command = [browser, "--no-remote", "--profile", str(profile), "--new-window", start_url]
+    else:
+        command = [browser, "--user-data-dir=" + str(profile), "--app=" + start_url,
+            "--no-first-run", "--no-default-browser-check", "--disable-background-mode", "--disable-sync",
+            "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows"]
+        if debug_port:
+            command.extend(["--remote-debugging-address=127.0.0.1", f"--remote-debugging-port={debug_port}"])
+    return command, profile
+
+
 def prepare_native_preferences(runtime: Path, debug_port: int | None = None) -> tuple[Path, Path]:
     """Isolate each native launch from saved window metrics and shared CEF state."""
     template = (ROOT / "labview" / "LoadFrame.runtime.conf").read_text(encoding="utf-8")
@@ -225,6 +266,8 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--runtime-dir", type=Path)
     parser.add_argument("--service-only", action="store_true", help="Technician testing: do not open LabVIEW")
+    parser.add_argument("--browser", action="store_true", help="Portable Linux operator window; no LabVIEW installation needed")
+    parser.add_argument("--browser-executable", help="Optional Chrome/Chromium/Firefox executable for portable mode")
     parser.add_argument("--cef-debug-port", type=browser_debug_port, metavar="PORT",
                         help="Technician testing: enable local browser diagnostics")
     args = parser.parse_args()
@@ -276,18 +319,28 @@ def main() -> int:
                 while service.poll() is None and not interrupted:
                     time.sleep(0.2)
                 return 0
-            bootstrap = ROOT / "labview" / "bootstrap.html"
             target_url = url.rstrip("/") + "/?token=" + token
-            atomic_private(bootstrap, '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=' + html.escape(target_url, quote=True) + '"><title>Load Frame</title></head><body>Opening Load Frame…</body></html>\n')
-            native_args, standalone = native_command()
-            native_directory, preference = prepare_native_preferences(runtime, args.cef_debug_port)
-            native_args.extend(["-pref", str(preference)])
+            if args.browser:
+                native_args, native_directory = browser_command(target_url, runtime, args.browser_executable, args.cef_debug_port)
+                standalone = True
+            else:
+                bootstrap = ROOT / "labview" / "bootstrap.html"
+                atomic_private(bootstrap, '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=' + html.escape(target_url, quote=True) + '"><title>Load Frame</title></head><body>Opening Load Frame…</body></html>\n')
+                native_args, standalone = native_command()
+                native_directory, preference = prepare_native_preferences(runtime, args.cef_debug_port)
+                native_args.extend(["-pref", str(preference)])
             native = subprocess.Popen(native_args, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
-                                      stderr=subprocess.STDOUT, start_new_session=True)
+                                      stderr=subprocess.STDOUT, start_new_session=True,
+                                      env=native_dialog_environment() if args.browser else None)
             window_seen, last_seen = False, time.monotonic()
             while service.poll() is None and not interrupted:
                 if standalone and native.poll() is not None:
+                    if native.returncode:
+                        raise RuntimeError(f"The operator window could not start or exited unexpectedly. Technician details: {state / 'startup.log'}")
                     break
+                if args.browser:
+                    time.sleep(.25)
+                    continue
                 windows = native_windows()
                 if windows:
                     window_seen, last_seen = True, time.monotonic()
@@ -311,7 +364,7 @@ def main() -> int:
         ready.unlink(missing_ok=True)
         (runtime / "token").unlink(missing_ok=True)
         # Remove the session credential from the generated browser bootstrap.
-        if not args.service_only:
+        if not args.service_only and not args.browser:
             atomic_private(ROOT / "labview" / "bootstrap.html", '<!doctype html><title>Load Frame</title><p>Open Load Frame from its desktop launcher.</p>\n')
         lock.close()
 

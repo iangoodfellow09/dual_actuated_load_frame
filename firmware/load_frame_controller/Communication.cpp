@@ -189,8 +189,11 @@ void flushBatch() {
 }
 
 void serviceSamples() {
-    if (!sessionId || !dataQueue.available()) return;
-    const bool batched = controllerCore.sampleRate() >= 200;
+    if (!sessionId) return;
+    // Safety consumes every acquired scan independently of UART capacity.
+    // A full output queue must report a transport fault, not make fresh ADC
+    // samples wait until the controller diagnoses them as stale.
+    const bool batched = true;
     RawScan scan;
     if (!popAcquisitionScan(scan)) {
         if (batch.count() && !controllerCore.acquisitionRequested()) flushBatch();
@@ -217,7 +220,7 @@ void serviceSamples() {
                 controllerCore.reportTxDrop(deviceTimeUs()); return;
             }
         }
-        const uint8_t maximum = controllerCore.sampleRate() >= 500 ? 8 : 4;
+        const uint8_t maximum = controllerCore.sampleRate() >= 500 ? 12 : controllerCore.sampleRate() >= 200 ? 4 : 2;
         if (batch.count() >= maximum) flushBatch();
     } else if (!dataQueue.push(packet)) controllerCore.reportTxDrop(deviceTimeUs());
 }
@@ -237,19 +240,26 @@ void serviceStatus() {
 }
 
 void serviceTransmit() {
-    if (!transmitting) {
-        if (!priorityQueue.pop(currentFrame) && !dataQueue.pop(currentFrame)) return;
-        transmitOffset = 0;
-        transmitting = true;
+    // Fill available UART space across frame boundaries. Returning after the
+    // last few bytes of one frame left most of the TX ring empty while the
+    // motion planner ran, despite ample physical serial bandwidth.
+    uint8_t budget = 64;
+    while (budget) {
+        if (!transmitting) {
+            if (!priorityQueue.pop(currentFrame) && !dataQueue.pop(currentFrame)) return;
+            transmitOffset = 0;
+            transmitting = true;
+        }
+        int space = Serial.availableForWrite();
+        if (space <= 0) return;
+        uint16_t remaining = currentFrame.length - transmitOffset;
+        uint16_t count = remaining < static_cast<uint16_t>(space) ? remaining : static_cast<uint16_t>(space);
+        if (count > budget) count = budget;
+        Serial.write(currentFrame.bytes + transmitOffset, count);
+        transmitOffset += count;
+        budget -= count;
+        if (transmitOffset == currentFrame.length) transmitting = false;
     }
-    int space = Serial.availableForWrite();
-    if (space <= 0) return;
-    uint16_t remaining = currentFrame.length - transmitOffset;
-    uint16_t count = remaining < static_cast<uint16_t>(space) ? remaining : static_cast<uint16_t>(space);
-    if (count > 32) count = 32;
-    Serial.write(currentFrame.bytes + transmitOffset, count);
-    transmitOffset += count;
-    if (transmitOffset == currentFrame.length) transmitting = false;
 }
 }
 
@@ -257,9 +267,11 @@ void initializeCommunication() { Serial.begin(SERIAL_BAUD_RATE); }
 
 void processSerialCommunication() {
     serviceTransmit();
+    // Catch up a bounded producer ring before commands/planning inspect freshness.
+    for (uint8_t n = 0; n < ADC_BUFFER_SCANS && acquisitionScanAvailable(); ++n) serviceSamples();
+    serviceSamples();  // Also flush the last partial batch after acquisition ends.
     serviceReceive();
     serviceEvents();
-    serviceSamples();
     serviceStatus();
     serviceTransmit();
 }

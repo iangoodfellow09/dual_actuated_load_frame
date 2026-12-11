@@ -1,0 +1,182 @@
+{
+  "date": "2026-12-04",
+  "firmware_version": "0.5.0",
+  "board": "Arduino Mega 2560",
+  "installed": true,
+  "firmware_package": "/home/ian-goodfellow/Projects/dual-actuator-load-frame/dist/firmware/load-frame-mega2560-v0.5.0.zip",
+  "features": [
+    "Independent operator-confirmed retracted machine origins and specimen-contact zeros",
+    "Observed mounting direction, signed force response and measured pulse scale",
+    "Specimen-zero displacement cycles and smooth one-time displacement with hold",
+    "Device-side bounded force cycling, initial ramp, speed/travel limits and tracking-error shutdown",
+    "100/200/250/500 Hz per-channel acquisition using lossless scan compression at 115200 baud",
+    "Raw and filtered CSV measurements, both coordinate systems, load targets, requested and accepted recipes",
+    "Exclusive serial ownership, query/stop recovery without replaying uncertain motion",
+    "Stable warning strip and guided default workflow"
+  ],
+  "software_validation": {
+    "full_suite_previous": {
+      "passed": 223,
+      "failures": 0
+    },
+    "subsequent_focused_checks": {
+      "passed": 26,
+      "failures": 0
+    },
+    "native_firmware": "All five production-code harnesses passed under ASan/UBSan, including ADC ring/overflow, delta framing, force feedback/stops, pulse/interlock GPIO, 32-bit clock carry and 24-hour phase math",
+    "mega_build": {
+      "program_bytes": 36844,
+      "static_SRAM_bytes": 4131,
+      "upload_verified": true,
+      "package_matches_uploaded_hex": true
+    },
+    "final_full_suite": "running"
+  },
+  "stationary_hardware_validation": {
+    "500Hz_direct": {
+      "scans": 14992,
+      "nominal_capture_seconds": 30,
+      "missing_scans": 0,
+      "overruns": 0,
+      "tx_drops": 0,
+      "bad_received_frames": 0,
+      "recovered_requests": 0,
+      "conditioner_power": "Off for this early capture; raw clipping flags preserved",
+      "csv": "/home/ian-goodfellow/Documents/LoadFrameRuns/Diagnostics/20261204_test_setup_102615/daq_500Hz_disarmed.csv"
+    },
+    "500Hz_powered_native_GUI": {
+      "mode": "Real Mega through native GUI service, stationary/disarmed",
+      "requested_hz_per_channel": 500,
+      "scans": 7384,
+      "wall_elapsed_s": 15.025999396995758,
+      "observed_hz_device_clock": 500.0,
+      "collection_scans_per_wall_second": 491.4149005939884,
+      "observed_hz_host_receive_timestamps": 500.271039436238,
+      "missing_scans": 0,
+      "transport": {
+        "serial_baud": 115200,
+        "recovered_requests": 0,
+        "bad_received_frames": 0
+      },
+      "firmware_counters": {
+        "overrun_count": 0,
+        "rx_error_count": 0,
+        "tx_drop_count": 0
+      },
+      "filtering": {
+        "enabled": true,
+        "type": "Butterworth low-pass",
+        "order": 2,
+        "cutoff_hz": 25.0,
+        "sample_rate_hz": 500,
+        "implementation": "causal biquad, voltage filtered before force conversion",
+        "initialization": "first valid sample initializes steady state; 0.2 s settling flag",
+        "reset": "connection, ADC reference change, missing/reversed scan or invalid input",
+        "phase_note": "At 500 Hz sampling: 10 Hz amplitude gain 0.98778; phase -33.70 degrees (9.36 ms equivalent delay)",
+        "response_10hz": {
+          "amplitude_gain": 0.987778936612115,
+          "phase_deg": -33.7037766010464,
+          "equivalent_delay_ms": 9.362160166957333
+        },
+        "raw_columns": "cellN_adc_raw, cellN_voltage_V, cellN_force_N/lbf, cellN_net_force_N/lbf",
+        "filtered_columns": "cellN_filtered_voltage_V, cellN_filtered_force_N/lbf, cellN_filtered_net_force_N/lbf",
+        "raw_location": "samples_*.csv in each run folder; raw and filtered columns share sample_seq and device_time_us",
+        "protection_basis": "Unfiltered force before tare; filtering does not delay force-stop checks or 200 lbf warnings",
+        "calibration": {
+          "method": "nonoverlapping block averaging for static loads",
+          "window_ms": 100,
+          "reference_voltage": "mean of all raw samples in accepted capture window",
+          "stability": "standard deviation of block means plus first-to-last-half drift check",
+          "evidence": "raw counts, sample timestamps and averaged block voltages saved with each captured point"
+        }
+      },
+      "latest_voltage_V": [
+        2.3907449616015484,
+        2.483070478411364
+      ],
+      "position_steps": [
+        0,
+        0
+      ],
+      "motor_enabled": 0
+    },
+    "250Hz_powered_native_GUI": {
+      "mode": "Real Mega through native GUI service, stationary/disarmed",
+      "requested_hz_per_channel": 250,
+      "scans": 3740,
+      "wall_elapsed_s": 15.178940149999107,
+      "observed_hz_device_clock": 250.0,
+      "collection_scans_per_wall_second": 246.39401453863826,
+      "observed_hz_host_receive_timestamps": 250.10033444816054,
+      "missing_scans": 0,
+      "transport_at_start": {
+        "serial_baud": 115200,
+        "recovered_requests": 0,
+        "bad_received_frames": 1
+      },
+      "new_bad_received_frames": 0,
+      "transport": {
+        "serial_baud": 115200,
+        "recovered_requests": 0,
+        "bad_received_frames": 1
+      },
+      "firmware_counters": {
+        "overrun_count": 0,
+        "rx_error_count": 0,
+        "tx_drop_count": 0
+      },
+      "filtering": {
+        "enabled": true,
+        "type": "Butterworth low-pass",
+        "order": 2,
+        "cutoff_hz": 25.0,
+        "sample_rate_hz": 250,
+        "implementation": "causal biquad, voltage filtered before force conversion",
+        "initialization": "first valid sample initializes steady state; 0.2 s settling flag",
+        "reset": "connection, ADC reference change, missing/reversed scan or invalid input",
+        "phase_note": "At 250 Hz sampling: 10 Hz amplitude gain 0.98877; phase -32.93 degrees (9.15 ms equivalent delay)",
+        "response_10hz": {
+          "amplitude_gain": 0.9887664520477736,
+          "phase_deg": -32.93396578609766,
+          "equivalent_delay_ms": 9.148323829471574
+        },
+        "raw_columns": "cellN_adc_raw, cellN_voltage_V, cellN_force_N/lbf, cellN_net_force_N/lbf",
+        "filtered_columns": "cellN_filtered_voltage_V, cellN_filtered_force_N/lbf, cellN_filtered_net_force_N/lbf",
+        "raw_location": "samples_*.csv in each run folder; raw and filtered columns share sample_seq and device_time_us",
+        "protection_basis": "Unfiltered force before tare; filtering does not delay force-stop checks or 200 lbf warnings",
+        "calibration": {
+          "method": "nonoverlapping block averaging for static loads",
+          "window_ms": 100,
+          "reference_voltage": "mean of all raw samples in accepted capture window",
+          "stability": "standard deviation of block means plus first-to-last-half drift check",
+          "evidence": "raw counts, sample timestamps and averaged block voltages saved with each captured point"
+        }
+      },
+      "latest_voltage_V": [
+        2.3956041993283805,
+        2.4927889538650287
+      ],
+      "position_steps": [
+        0,
+        0
+      ],
+      "motor_enabled": 0
+    },
+    "no_physical_motion_commands_issued": true
+  },
+  "limits": {
+    "physical_force_tracking": "Not yet commissioned; direction, measured scale, both reference stages and both independently verified force calibrations required",
+    "physical_10Hz_force_tracking": "Not established",
+    "automatic_switch_homing": "Not implemented; manual fully retracted confirmation until switches are installed and qualified",
+    "position_source": "Emitted motor-step estimate; no encoder measurement",
+    "higher_DAQ_profiles": "Stationary short captures passed; moving-load and endurance qualification remains",
+    "disk_free_bytes": 7651057664,
+    "24h_500Hz_conservative_reserve_bytes": 43300000000
+  },
+  "diagnostics_folder": "/home/ian-goodfellow/Documents/LoadFrameRuns/Diagnostics/20261204_test_setup_102615",
+  "screenshot": "/home/ian-goodfellow/Documents/LoadFrameRuns/Diagnostics/20261204_test_setup_102615/native-guided-setup-final.png",
+  "source_revision": "a4eb4a07c5f2b2d83cc2183ac688e132ff252426",
+  "superseded_by": "holding-and-workspace-2026-12-04.json",
+  "current_calibration_policy": "Nominal defaults accepted for tests, with unverified provenance",
+  "current_motion_daq_limit_hz": 250
+}

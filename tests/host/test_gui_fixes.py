@@ -40,7 +40,7 @@ def test_invalid_setup_cannot_disable_drivers_or_erase_references(coordinator, a
     assert coordinator.device.status["position1_steps"] == before["position1_steps"]
 
 
-def test_setup_requires_deliberate_disarm_when_drivers_enabled(coordinator):
+def test_setup_requires_confirmation_and_preserves_holding(coordinator):
     """Valid setup changes explain their state transition instead of silently dropping enable."""
     enable_at_rest(coordinator)
     axes = [asdict(AxisConfig()), asdict(AxisConfig())]
@@ -48,7 +48,7 @@ def test_setup_requires_deliberate_disarm_when_drivers_enabled(coordinator):
         coordinator.command({"action": "machine_config", "axes": axes})
     assert coordinator.device.status["enabled"]
     coordinator.command({"action": "machine_config", "axes": axes, "setup_confirmed": True})
-    assert not coordinator.device.status["enabled"]
+    assert coordinator.device.status["enabled"]
     assert coordinator.device.status["reference_mask"] == 0
 
 

@@ -7,7 +7,7 @@ from loadframe.calibration import Calibration, atomic_json
 from test_unloaded_gui_core import raw_core, native_bridge
 
 
-def test_serial_defaults_show_force_without_claiming_firmware_calibration(raw_core):
+def test_serial_defaults_show_force_without_claiming_measured_verification(raw_core):
     c = raw_core
     assert all(cal.source == 'nominal' and not cal.ready for cal in c.calibrations)
     assert c.device.status['calibration_mask'] == 0
@@ -22,7 +22,8 @@ def test_serial_defaults_show_force_without_claiming_firmware_calibration(raw_co
     while abs(c.latest['cell1_net_force_lbf']) > 1e-8:
         assert time.monotonic() < deadline
         time.sleep(.01)
-    assert c.device.status['calibration_mask'] == 0
+    assert c.device.status['calibration_mask'] == 1  # nominal conversion uploaded for the same tare
+    assert not any(cal.ready for cal in c.calibrations)
     assert not c.device.status['enabled']
 
 

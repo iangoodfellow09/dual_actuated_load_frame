@@ -24,7 +24,6 @@ void setup() {
 }
 
 void loop() {
-    loadframe::updateController();
     loadframe::serviceAcquisition();
     loadframe::processSerialCommunication();
     loadframe::updateController();

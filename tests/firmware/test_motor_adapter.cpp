@@ -14,6 +14,11 @@ std::array<uint8_t, 70> pinModes, pinLevels;
 uint32_t emitted[2] = {};
 void pinMode(uint8_t pin, uint8_t mode) { pinModes.at(pin) = mode; }
 void digitalWrite(uint8_t pin, uint8_t level) { pinLevels.at(pin) = level; }
+void delayMicroseconds(unsigned int microseconds) {
+    assert(microseconds == loadframe::STEP_HIGH_US);
+    if (PORTH & _BV(PH5)) ++emitted[0];
+    if (PORTB & _BV(PB5)) ++emitted[1];
+}
 namespace loadframe {
 ControllerCore controllerCore;
 void servicePulseInterrupt();
@@ -41,8 +46,7 @@ static void sample() {
 static void advance(uint32_t ticks) {
     for (uint32_t i = 0; i < ticks; ++i) {
         servicePulseInterrupt();
-        if (PORTH & _BV(PH5)) ++emitted[0];
-        if (PORTB & _BV(PB5)) ++emitted[1];
+        assert(!(PORTH & _BV(PH5)) && !(PORTB & _BV(PB5))); // pulse completed, pins low
         uint64_t now = deviceTimeUs();
         if (now % 1000 == 0) controllerCore.service(now, readActiveInterlocks());
         if (now % 10000 == 0) sample();
@@ -81,5 +85,20 @@ int main() {
     assert(before.position[0] == after.position[0]);
     assert(command(DISABLE) == NO_ERROR);
     updateMotorEnables(); assert(pinLevels[10] == HIGH && pinLevels[13] == HIGH);
+    // Re-coordinate a stationary vertical machine while ENA remains active.
+    PINA = 0xff; advance(20);
+    assert(command(RESET_FAULT) == NO_ERROR);
+    assert(command(ENABLE) == NO_ERROR);
+    assert(command(REFERENCE, 1, 0) == NO_ERROR);
+    updateMotorEnables(); assert(pinLevels[10] == LOW && pinLevels[13] == LOW);
+    assert(command(CLEAR_REFERENCES) == NO_ERROR);
+    updateMotorEnables(); assert(pinLevels[10] == LOW && pinLevels[13] == LOW);
+    assert(command(DISABLE) == NO_ERROR);
+    // Exercise the actual extended clock through a low-word microsecond wrap.
+    const uint64_t clockStart = deviceTimeUs();
+    const uint64_t boundary = (clockStart | 0xffffffffULL) + 1;
+    const uint32_t ticks = static_cast<uint32_t>((boundary - clockStart + PULSE_TICK_US - 1) / PULSE_TICK_US) + 1;
+    for (uint32_t i=0; i<ticks; ++i) servicePulseInterrupt();
+    assert(deviceTimeUs() == clockStart + static_cast<uint64_t>(ticks) * PULSE_TICK_US);
     std::cout << "Production motor ISR: open NO contacts permit exact 20-step moves; D22 ignored; closed limit stops pulses\n";
 }

@@ -85,6 +85,18 @@ struct Fixture {
 void codec_tests() {
     const char *check = "123456789";
     assert(crc16(reinterpret_cast<const uint8_t *>(check), 9) == 0x29b1);
+    // Independent bitwise reference guards the faster production update.
+    uint32_t random = 7;
+    for (size_t count = 0; count <= MAX_PACKET_BYTES; ++count) {
+        std::vector<uint8_t> input(count); uint16_t expected = 0xffff;
+        for (auto &byte : input) {
+            random = random * 1664525UL + 1013904223UL; byte = random >> 24;
+            expected ^= static_cast<uint16_t>(byte) << 8;
+            for (uint8_t bit=0; bit<8; ++bit) expected = expected & 0x8000
+                ? static_cast<uint16_t>((expected << 1) ^ 0x1021) : static_cast<uint16_t>(expected << 1);
+        }
+        assert(crc16(input.data(), input.size()) == expected);
+    }
     for (size_t size = 1; size <= MAX_PACKET_BYTES; ++size) {
         std::vector<uint8_t> raw(size), encoded(size + 4), decoded(size);
         for (size_t i = 0; i < size; ++i) raw[i] = static_cast<uint8_t>(i * 17 + size);
@@ -356,7 +368,39 @@ void guided_test_and_force_feedback_tests() {
     }
 }
 
+void bounded_phase_precision_tests() {
+    Fixture f; f.ready(); assert(f.recipe(86400000, 0, .001f, .1f) == NO_ERROR);
+    uint64_t stamp = 0;
+    for (float frequency : {.001f, .1234567f, .5f, 3.1415927f, 10.0f}) {
+        auto &a = f.core.recipe_.axes[0]; a.frequencyHz = frequency;
+        a.frequencyQ32 = static_cast<uint64_t>(std::llround(static_cast<double>(frequency) * 4294967296.0));
+        a.initialPhaseQ32 = 0xc0000000;
+        for (int n = 0; n < 2000; ++n) {
+            stamp = (stamp * 1664525ULL + 1013904223ULL) % 86400000001ULL;
+            // Compare against the original exact Q32 arithmetic, including
+            // its frequency quantization, rather than an unquantized sine.
+            const uint32_t q32 = static_cast<uint32_t>((stamp / 1000000ULL) * a.frequencyQ32)
+                + static_cast<uint32_t>(((stamp % 1000000ULL) * a.frequencyQ32) / 1000000ULL)
+                + a.initialPhaseQ32;
+            const double expected = q32 / 4294967296.0 * 2 * std::acos(-1.0);
+            const double actual = f.core.phaseRadians(0, stamp);
+            assert(std::abs(std::sin(actual) - std::sin(expected)) < .00002);
+            assert(std::abs(std::cos(actual) - std::cos(expected)) < .00002);
+        }
+    }
+}
+
 int main() {
+    { Fixture f; f.ready();
+      assert(f.command(ACQ_STOP) == NO_ERROR);
+      f.core.finishAcquisition(f.now,0,0,0,0);
+      assert(f.command(SET_ACQUISITION,[](Writer &w){w.u16(500);w.f32(5);}) == NO_ERROR);
+      assert(f.recipe() == NO_ERROR);assert(f.command(ACQ_START)==NO_ERROR);f.sample();
+      assert(f.command(ARM,[](Writer &w){w.u32(1);}) == UNSUPPORTED);
+      assert(f.command(MOVE,[](Writer &w){w.u8(1);w.f32(.1f);w.f32(1);}) == UNSUPPORTED);
+      assert(f.core.enabled() && !f.core.faults());
+    }
+    bounded_phase_precision_tests();
     guided_test_and_force_feedback_tests();
     physical_contact_polarity_tests();
     codec_tests(); state_and_input_tests(); jog_zero_and_protection_tests();

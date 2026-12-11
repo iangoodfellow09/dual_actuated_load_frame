@@ -38,3 +38,4 @@ inline constexpr uint8_t INPUT=0,A0=54,A1=55,ADC0D=0,ADC1D=1,REFS0=6,ADEN=7,ADIE
 extern volatile uint8_t DIDR0,ADMUX,ADCSRB,ADCSRA,TCCR5A,TCCR5B,TIMSK5,TIFR5;
 extern volatile uint16_t TCNT5,OCR5A,ADC;
 void digitalWrite(uint8_t pin, uint8_t level);
+void delayMicroseconds(unsigned int microseconds);

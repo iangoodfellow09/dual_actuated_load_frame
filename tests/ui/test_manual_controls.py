@@ -6,7 +6,7 @@ from test_operator_ui import operator
 
 
 def open_manual(page):
-    page.get_by_role('button', name='Position actuators', exact=True).click()
+    page.get_by_role('button', name='1. Prepare frame', exact=True).click()
     page.locator('#position-mode-steps').click()
 
 
@@ -67,7 +67,7 @@ def test_leaving_position_stops_long_step_and_retains_controls(operator):
     page.locator('#manual-amount-1').fill('1000')
     page.locator('.manual-step[data-axis="1"][data-direction="1"]').click()
     settle(page, lambda: c.device.status['state'] == 'MANUAL')
-    page.get_by_role('button', name='Test setup', exact=True).click()
+    page.get_by_role('button', name='2. Test setup', exact=True).click()
     settle(page, lambda: c.manual_control.motion is None and c.device.status['state'] == 'IDLE')
     assert c.manual_control.mode and c.device.status['enabled']
     assert c.device.status['position1_steps'] < 8000

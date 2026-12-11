@@ -59,7 +59,7 @@ def test_coordinator_warns_on_absolute_load_and_does_not_certify_nominal(coordin
     c.device._thread.join(timeout=1)
     c.device._acq = True
     c.device._update_status()
-    c.calibrations = [nominal_calibration(1), nominal_calibration(2)]
+    c.calibrations = [nominal_calibration(1, simulated=True), nominal_calibration(2, simulated=True)]
     for sequence in range(1, 101):
         c._sample(scan(sequence))
     assert [cell['status'] for cell in c.state(False)['load_warnings']['cells']] == ['overload', 'overload']
@@ -67,7 +67,8 @@ def test_coordinator_warns_on_absolute_load_and_does_not_certify_nominal(coordin
     c._sample(scan(101))
     assert c.latest['cell1_net_force_lbf'] == 0
     assert c.latest['cell1_over_200lbf'] == 1
-    assert any(not check['ready'] for check in c.readiness() if check['code'] == 'calibration')
+    assert next(check for check in c.readiness() if check['code'] == 'calibration')['ready']
+    assert next(check for check in c.readiness() if check['code'] == 'calibration')['warning']
     assert not any(cal.ready for cal in c.calibrations)
     assert len([event for event in c.events if event['event'] == 'load_warning']) == 2
     c._last_sample_at = time.monotonic() - 1

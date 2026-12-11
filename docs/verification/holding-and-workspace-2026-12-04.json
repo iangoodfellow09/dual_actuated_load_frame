@@ -1,0 +1,521 @@
+{
+  "date": "2026-12-04",
+  "firmware": "0.5.1",
+  "uploaded_and_verified": true,
+  "uploaded_hex_sha256": "3bd6fe63c7803669138130682acb1b8041a85d0573ad4635f367a36a8a0284d8",
+  "changes": [
+    "Stationary REFERENCE and SET_AXIS preserve motor enable",
+    "Exit step control restores measured mechanics without releasing holding",
+    "Explicit Release holding warns about gravity and clears references",
+    "Default calibration accepted for tests with nominal/unverified provenance",
+    "Prepare frame / Test setup / Live test / Results, commissioning and calibration under Settings",
+    "Force tare moved from positioning to test load readings",
+    "Old recipe bound to previous zeros no longer blocks a valid displayed draft",
+    "ADC safety decoupled from transmit capacity; bounded UART filling across frames",
+    "5 kHz pulse ISR with completed 5 us STEP highs, 5000 pulse/s ceiling, 250 Hz planner",
+    "Moving tests and jogs limited to 250 Hz; stationary live acquisition up to 500 Hz"
+  ],
+  "validation": {
+    "native_asan_ubsan_harnesses": 5,
+    "host_integration_regression_passed": 197,
+    "later_focused_host_integration_and_ui_passed": 22,
+    "latest_combined_ui_and_host_passed": 62,
+    "native_labview_cef_review": "passed; no motion commands",
+    "actual_mega_checks": [
+      {
+        "diagnostic_only_force_limits_N": [
+          -200,
+          200
+        ],
+        "operator_test_limits_changed": false,
+        "driver_power": "OFF, operator confirmed",
+        "physical_motion": "none; drivers unpowered",
+        "references": "diagnostic counters only, not physical references",
+        "check_mode": "two_axis_trajectory",
+        "status_poll_max_hz": 4,
+        "heartbeat_max_hz": 10,
+        "rate_hz": 100,
+        "scans": 1066,
+        "gaps": 0,
+        "bad_frames_added": 0,
+        "retries_added": 0,
+        "final_state": {
+          "device_time_us": 11827600,
+          "state_code": 1,
+          "fault_mask": 0,
+          "enabled": 1,
+          "acq_active": 0,
+          "axis_config_mask": 3,
+          "reference_mask": 3,
+          "calibration_mask": 3,
+          "force_limit_mask": 3,
+          "wiring_confirmed": 1,
+          "interlock_active_mask": 0,
+          "run_token": 1100,
+          "sample_seq": 1066,
+          "rate_hz": 100,
+          "adc_reference_V": 4.9710001945495605,
+          "position1_steps": 1,
+          "position2_steps": 1999,
+          "target1_steps": 1,
+          "target2_steps": 1999,
+          "display_zero1_steps": 0,
+          "display_zero2_steps": 0,
+          "steps_per_mm1": 400.0,
+          "steps_per_mm2": 400.0,
+          "calibration_id1": 1,
+          "calibration_id2": 2,
+          "scheduled_scans": 1066,
+          "acquired_scans": 1066,
+          "overrun_count": 0,
+          "rx_error_count": 0,
+          "tx_drop_count": 0,
+          "final_sample_seq": 1066,
+          "final_acq_time_us": 11476200,
+          "raw1": 494,
+          "raw2": 509,
+          "state": "IDLE"
+        },
+        "events": [
+          {
+            "code": 5,
+            "event": "REFERENCE_SET",
+            "device_time_us": 762000,
+            "run_token": 0,
+            "sample_seq": 0,
+            "state_code": 0,
+            "state": "DISARMED",
+            "reason": 0
+          },
+          {
+            "code": 5,
+            "event": "REFERENCE_SET",
+            "device_time_us": 770400,
+            "run_token": 0,
+            "sample_seq": 0,
+            "state_code": 0,
+            "state": "DISARMED",
+            "reason": 0
+          },
+          {
+            "code": 1,
+            "event": "RUN_STARTED",
+            "device_time_us": 1441400,
+            "run_token": 1100,
+            "sample_seq": 63,
+            "state_code": 3,
+            "state": "RUNNING",
+            "reason": 0,
+            "start_force_N": [
+              -53.1312255859375,
+              -11.63037109375
+            ]
+          },
+          {
+            "code": 2,
+            "event": "MOTION_STOPPED",
+            "device_time_us": 11455000,
+            "run_token": 1100,
+            "sample_seq": 1064,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 1
+          },
+          {
+            "code": 3,
+            "event": "ACQ_ENDED",
+            "device_time_us": 11476200,
+            "run_token": 1100,
+            "sample_seq": 1066,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 0,
+            "scheduled_scans": 1066,
+            "acquired_scans": 1066,
+            "overrun_count": 0
+          }
+        ]
+      },
+      {
+        "diagnostic_only_force_limits_N": [
+          -200,
+          200
+        ],
+        "operator_test_limits_changed": false,
+        "driver_power": "OFF, operator confirmed",
+        "physical_motion": "none; drivers unpowered",
+        "references": "diagnostic counters only, not physical references",
+        "check_mode": "two_axis_trajectory",
+        "status_poll_max_hz": 4,
+        "heartbeat_max_hz": 10,
+        "rate_hz": 250,
+        "scans": 2684,
+        "gaps": 0,
+        "bad_frames_added": 0,
+        "retries_added": 0,
+        "final_state": {
+          "device_time_us": 23040400,
+          "state_code": 1,
+          "fault_mask": 0,
+          "enabled": 1,
+          "acq_active": 0,
+          "axis_config_mask": 3,
+          "reference_mask": 3,
+          "calibration_mask": 3,
+          "force_limit_mask": 3,
+          "wiring_confirmed": 1,
+          "interlock_active_mask": 0,
+          "run_token": 1250,
+          "sample_seq": 2684,
+          "rate_hz": 250,
+          "adc_reference_V": 4.9710001945495605,
+          "position1_steps": 2,
+          "position2_steps": 1998,
+          "target1_steps": 2,
+          "target2_steps": 1998,
+          "display_zero1_steps": 0,
+          "display_zero2_steps": 0,
+          "steps_per_mm1": 400.0,
+          "steps_per_mm2": 400.0,
+          "calibration_id1": 1,
+          "calibration_id2": 2,
+          "scheduled_scans": 2684,
+          "acquired_scans": 2684,
+          "overrun_count": 0,
+          "rx_error_count": 0,
+          "tx_drop_count": 0,
+          "final_sample_seq": 2684,
+          "final_acq_time_us": 22685800,
+          "raw1": 492,
+          "raw2": 510,
+          "state": "IDLE"
+        },
+        "events": [
+          {
+            "code": 5,
+            "event": "REFERENCE_SET",
+            "device_time_us": 11900800,
+            "run_token": 1100,
+            "sample_seq": 1066,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 0
+          },
+          {
+            "code": 5,
+            "event": "REFERENCE_SET",
+            "device_time_us": 11909200,
+            "run_token": 1100,
+            "sample_seq": 1066,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 0
+          },
+          {
+            "code": 1,
+            "event": "RUN_STARTED",
+            "device_time_us": 12564000,
+            "run_token": 1250,
+            "sample_seq": 154,
+            "state_code": 3,
+            "state": "RUNNING",
+            "reason": 0,
+            "start_force_N": [
+              -53.1312255859375,
+              -11.63037109375
+            ]
+          },
+          {
+            "code": 2,
+            "event": "MOTION_STOPPED",
+            "device_time_us": 22586000,
+            "run_token": 1250,
+            "sample_seq": 2659,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 1
+          },
+          {
+            "code": 3,
+            "event": "ACQ_ENDED",
+            "device_time_us": 22685800,
+            "run_token": 1250,
+            "sample_seq": 2684,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 0,
+            "scheduled_scans": 2684,
+            "acquired_scans": 2684,
+            "overrun_count": 0
+          }
+        ]
+      },
+      {
+        "diagnostic_only_force_limits_N": [
+          -200,
+          200
+        ],
+        "operator_test_limits_changed": false,
+        "driver_power": "OFF, operator confirmed",
+        "physical_motion": "none; drivers unpowered",
+        "references": "diagnostic counters only, not physical references",
+        "check_mode": "stationary",
+        "status_poll_max_hz": 4,
+        "heartbeat_max_hz": 10,
+        "rate_hz": 500,
+        "scans": 5402,
+        "gaps": 0,
+        "bad_frames_added": 0,
+        "retries_added": 0,
+        "final_state": {
+          "device_time_us": 34347000,
+          "state_code": 1,
+          "fault_mask": 0,
+          "enabled": 1,
+          "acq_active": 0,
+          "axis_config_mask": 3,
+          "reference_mask": 3,
+          "calibration_mask": 3,
+          "force_limit_mask": 3,
+          "wiring_confirmed": 1,
+          "interlock_active_mask": 0,
+          "run_token": 0,
+          "sample_seq": 5402,
+          "rate_hz": 500,
+          "adc_reference_V": 4.9710001945495605,
+          "position1_steps": 0,
+          "position2_steps": 0,
+          "target1_steps": 0,
+          "target2_steps": 0,
+          "display_zero1_steps": 0,
+          "display_zero2_steps": 0,
+          "steps_per_mm1": 400.0,
+          "steps_per_mm2": 400.0,
+          "calibration_id1": 1,
+          "calibration_id2": 2,
+          "scheduled_scans": 5402,
+          "acquired_scans": 5402,
+          "overrun_count": 0,
+          "rx_error_count": 0,
+          "tx_drop_count": 0,
+          "final_sample_seq": 5402,
+          "final_acq_time_us": 33987400,
+          "raw1": 491,
+          "raw2": 510,
+          "state": "IDLE"
+        },
+        "events": [
+          {
+            "code": 5,
+            "event": "REFERENCE_SET",
+            "device_time_us": 23133800,
+            "run_token": 1250,
+            "sample_seq": 2684,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 0
+          },
+          {
+            "code": 5,
+            "event": "REFERENCE_SET",
+            "device_time_us": 23142200,
+            "run_token": 1250,
+            "sample_seq": 2684,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 0
+          },
+          {
+            "code": 3,
+            "event": "ACQ_ENDED",
+            "device_time_us": 33987400,
+            "run_token": 0,
+            "sample_seq": 5402,
+            "state_code": 1,
+            "state": "IDLE",
+            "reason": 0,
+            "scheduled_scans": 5402,
+            "acquired_scans": 5402,
+            "overrun_count": 0
+          }
+        ]
+      }
+    ]
+  },
+  "limits": [
+    "Driver power OFF throughout controller checks: trajectories validate emitted counters, not physical travel or loaded response",
+    "Diagnostic-only force stops +/-200 N isolated throughput checks; operator recipe limits remain +/-100 N",
+    "An actual raw force excursion to 25.96 lbf tripped the existing 100 N (22.48 lbf) stop; requires signal/loading investigation",
+    "500 Hz during motion is rejected before start due to measured processing/transmit overflow",
+    "Nominal load calibration remains unverified; no encoder displacement measurement or automatic homing",
+    "Operator reset/reconfirmed references and tare after GUI reopening; preserved those changes"
+  ],
+  "final_state": {
+    "machine": {
+      "device_time_us": 237133800,
+      "state_code": 3,
+      "fault_mask": 0,
+      "enabled": 1,
+      "acq_active": 1,
+      "axis_config_mask": 3,
+      "reference_mask": 3,
+      "calibration_mask": 3,
+      "force_limit_mask": 3,
+      "wiring_confirmed": 1,
+      "interlock_active_mask": 0,
+      "run_token": 1451671388,
+      "sample_seq": 1005,
+      "rate_hz": 100,
+      "adc_reference_V": 4.9710001945495605,
+      "position1_steps": 134,
+      "position2_steps": 1998,
+      "target1_steps": 135,
+      "target2_steps": 1997,
+      "display_zero1_steps": 132,
+      "display_zero2_steps": 0,
+      "steps_per_mm1": 400.0,
+      "steps_per_mm2": 400.0,
+      "calibration_id1": 1514330779,
+      "calibration_id2": 913420658,
+      "scheduled_scans": 1005,
+      "acquired_scans": 1005,
+      "overrun_count": 0,
+      "rx_error_count": 0,
+      "tx_drop_count": 0,
+      "final_sample_seq": 0,
+      "final_acq_time_us": 0,
+      "raw1": 491,
+      "raw2": 511,
+      "state": "RUNNING",
+      "simulated": false
+    },
+    "test_setup": {
+      "axes": [
+        {
+          "axis": 1,
+          "observation": {
+            "extends": "down",
+            "force_polarity": 1,
+            "verified_utc": "2026-12-04T20:03:59.283Z",
+            "config": {
+              "steps_per_mm": 400.0,
+              "minimum_mm": 0.0,
+              "maximum_mm": 100.0,
+              "max_speed_mm_s": 5.0,
+              "acceleration_mm_s2": 20.0,
+              "invert_direction": false
+            },
+            "simulated": false
+          },
+          "direction_scale_verified": true,
+          "machine_zero": {
+            "position_steps": 0,
+            "confirmed_utc": "2026-12-04T20:04:09.127Z",
+            "simulated": false,
+            "method": "operator_confirmed_fully_retracted"
+          },
+          "specimen_zero": {
+            "position_steps": 132,
+            "confirmed_utc": "2026-12-04T20:04:39.245Z",
+            "simulated": false
+          }
+        },
+        {
+          "axis": 2,
+          "observation": {
+            "extends": "down",
+            "force_polarity": 1,
+            "verified_utc": "2026-12-04T20:04:00.014Z",
+            "config": {
+              "steps_per_mm": 400.0,
+              "minimum_mm": 0.0,
+              "maximum_mm": 25.0,
+              "max_speed_mm_s": 5.0,
+              "acceleration_mm_s2": 20.0,
+              "invert_direction": false
+            },
+            "simulated": false
+          },
+          "direction_scale_verified": true,
+          "machine_zero": {
+            "position_steps": 0,
+            "confirmed_utc": "2026-12-04T20:04:07.485Z",
+            "simulated": false,
+            "method": "operator_confirmed_fully_retracted"
+          },
+          "specimen_zero": {
+            "position_steps": 0,
+            "confirmed_utc": "2026-12-04T20:04:41.057Z",
+            "simulated": false
+          }
+        }
+      ],
+      "position_source": "emitted_step_estimate",
+      "automatic_homing": false
+    },
+    "tares_N": [
+      -62.28738261649073,
+      -11.526795780619977
+    ],
+    "recipe": {
+      "duration_s": 33.0,
+      "rate_hz": 100,
+      "sync_mode": "opposite",
+      "axes": [
+        {
+          "enabled": true,
+          "center_mm": 0.33000001311302185,
+          "amplitude_mm": 0.0,
+          "frequency_hz": 0.20100000500679016,
+          "phase_deg": 0.0,
+          "target_mm": 5.0,
+          "ramp_s": 5.0,
+          "force_low_N": 0.0,
+          "force_high_N": 44.482215881347656,
+          "force_start_N": 1.374786376953125,
+          "force_gain_mm_s_N": 0.009999999776482582,
+          "control_speed_mm_s": 0.5,
+          "control_min_mm": -0.6700000166893005,
+          "control_max_mm": 1.3300000429153442,
+          "force_polarity": 1,
+          "tracking_tolerance_N": 44.482215881347656,
+          "target_up_mm": -5.0
+        },
+        {
+          "enabled": true,
+          "center_mm": 0.0,
+          "amplitude_mm": 0.0,
+          "frequency_hz": 0.20100000500679016,
+          "phase_deg": 180.0,
+          "target_mm": 5.0,
+          "ramp_s": 5.0,
+          "force_low_N": 0.0,
+          "force_high_N": 44.482215881347656,
+          "force_start_N": 18.05291748046875,
+          "force_gain_mm_s_N": 0.009999999776482582,
+          "control_speed_mm_s": 0.5,
+          "control_min_mm": -1.0,
+          "control_max_mm": 1.0,
+          "force_polarity": 1,
+          "tracking_tolerance_N": 44.482215881347656,
+          "target_up_mm": -5.0
+        }
+      ],
+      "force_min_N": [
+        -100.0,
+        -100.0
+      ],
+      "force_max_N": [
+        100.0,
+        100.0
+      ],
+      "control_mode": "displacement_cycle"
+    },
+    "transport": {
+      "serial_baud": 115200,
+      "recovered_requests": 0,
+      "bad_received_frames": 1
+    }
+  },
+  "diagnostics_directory": "/home/ian-goodfellow/Documents/LoadFrameRuns/Diagnostics/20261204_holding_cleanup"
+}

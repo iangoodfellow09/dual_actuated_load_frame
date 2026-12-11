@@ -13,7 +13,7 @@ motor motion was commanded. See [the upload record](verification/mega-upload-202
 
 | Function | Mega pin | Behavior |
 | --- | --- | --- |
-| Actuator 1 STEP | D8 | Nominal 100 µs high pulse; ≤5,000 pulses/s |
+| Actuator 1 STEP | D8 | Nominal 5 µs high pulse; ≤5,000 pulses/s |
 | Actuator 1 DIR | D9 | Coordinate-positive output, reversed by configured direction mapping |
 | Actuator 1 ENABLE | D10 | LOW enabled, HIGH disabled |
 | Actuator 2 STEP | D11 | Same timing profile |
@@ -102,9 +102,11 @@ not proof against all disconnected-sensor failures.
 
 ## Resource allocation
 
-- Timer 3: 10 kHz pulse/clock service; direct register access for the fixed STEP/DIR
-  map. STEP highs nominally last one 100 µs tick; direction changes get at least
-  one tick before a rising STEP.
+- Timer 3: 5 kHz pulse/clock service; direct register access for the fixed STEP/DIR
+  map. Firmware 0.5.1 uses 5 µs STEP highs completed inside the 5 kHz ISR;
+  direction changes get at least one 200 µs tick before a rising STEP. This
+  retains the 5,000 STEP/s ceiling while allowing ADC/serial service time.
+  Timing requirements: [DM542T manufacturer manual, section 10](https://www.omc-stepperonline.com/download/DM542T_V4.0.pdf#page=10).
 - Timer 5: 100 Hz scan trigger; ADC-complete ISR converts A0 then A1.
 - Timer 0: retained for the Arduino core; the load-frame timeline uses an extended
   64-bit timer-3 tick counter instead of wrapping 32-bit `micros()`.

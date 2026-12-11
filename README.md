@@ -10,6 +10,12 @@ motion preview, weight-based calibration, automatic recording, and CSV export.
 Open **Load Frame** from the desktop or application menu. No terminal, Arduino
 IDE, serial monitor, or separately launched service is needed for normal use.
 
+For another Ubuntu/Debian computer, use the portable Linux transfer package and
+the [Linux transfer instructions](docs/LINUX_TRANSFER.md). It opens the same
+controls, live plots and recording workflow in one dedicated browser window,
+without requiring LabVIEW on the recipient machine. Run `bash install_linux.sh`
+once in the extracted package to install the desktop shortcut.
+
 Choose **Simulation** in Machine Setup to exercise the complete workflow without
 hardware. Simulation is prominently labeled and cannot supply a real-machine
 calibration. To use the actual frame, select its Arduino Mega serial port and
@@ -21,11 +27,12 @@ follow the commissioning procedure first.
 - [Implemented serial protocol](docs/SERIAL_PROTOCOL_V1.md)
 - [GUI control specification](docs/OPERATOR_GUI_SPEC.md)
 
-The current release implements a **100 Hz per-channel acquisition profile** and
-**1-second to 24-hour programmed test durations**. Higher acquisition rates are
-not advertised until physical timing/noise/throughput testing establishes them.
-Position is estimated from emitted motor steps. Force regulation and independent
-measured-displacement feedback are not implemented in this release.
+Firmware **0.5.1** supports **100, 200 and 250 Hz per load cell during motion**,
+**500 Hz stationary live acquisition**, and **1-second to 24-hour test durations**.
+Specimen-relative displacement cycles, one-time moves and bounded local force
+cycles are implemented. Position is estimated from emitted motor steps;
+independent measured-displacement feedback is not implemented. Default force
+calibration is accepted with explicit nominal/unverified labeling.
 
 ## Implementation
 
@@ -56,7 +63,7 @@ Measured ADC reference changes are available in Machine Setup and explicitly
 invalidate incompatible calibrations.
 
 For one-time firmware installation, extract
-`dist/firmware/load-frame-mega2560-v0.4.4.zip`, open its complete
+`dist/firmware/load-frame-mega2560-v0.5.1.zip`, open its complete
 `firmware/load_frame_controller/load_frame_controller.ino` sketch in Arduino IDE,
 select Mega 2560/ATmega2560 and the board's port, then Verify and Upload. The
 conditioned voltage inputs are **A0 (cell 1)** and **A1 (cell 2)**, with signal

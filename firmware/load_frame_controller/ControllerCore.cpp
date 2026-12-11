@@ -33,6 +33,7 @@ ControllerCore::ControllerCore() {
     memset(pulse_, 0, sizeof(pulse_));
     memset(velocity_, 0, sizeof(velocity_));
     memset(manualSpeed_, 0, sizeof(manualSpeed_));
+    memset(trajectoryFeedForward_, 0, sizeof(trajectoryFeedForward_));
     memset(jogExpiry_, 0, sizeof(jogExpiry_));
     memset(jogging_, 0, sizeof(jogging_));
     memset(displayZero_, 0, sizeof(displayZero_));
@@ -194,28 +195,41 @@ PulseOutput ControllerCore::pulseTick(uint8_t activeInterlocks) {
             if (pulse_[index].direction > 0) output.direction |= 1U << index;
         return output;
     }
-    if (pulse_[0].rateQ16 || pulse_[1].rateQ16) {
+    const int32_t rates[2] = {pulse_[0].rateQ16, pulse_[1].rateQ16};
+    if (!rates[0] && !rates[1]) {
+        if (pulse_[0].direction > 0) output.direction |= 1;
+        if (pulse_[1].direction > 0) output.direction |= 2;
+        return output;
+    }
+    {
         if (!plannerTicksRemaining_ || --plannerTicksRemaining_ == 0) {
             pendingPulseFaults_ |= FAULT_INTERNAL;
             pulseEnabled_ = false;
             return output;
         }
     }
+    // Read ISR-owned coordinates once. Repeated volatile 32-bit loads on the
+    // 8-bit Mega were consuming acquisition/serial time at every 100 us tick.
+    const int32_t positions[2] = {pulse_[0].position, pulse_[1].position};
+    const int32_t targets[2] = {pulse_[0].target, pulse_[1].target};
     // Validate both axes before updating either emitted-step counter.
     for (uint8_t index = 0; index < 2; ++index) {
         PulseAxis &axis = pulse_[index];
-        int8_t direction = axis.rateQ16 > 0 ? 1 : (axis.rateQ16 < 0 ? -1 : 0);
+        int8_t direction = rates[index] > 0 ? 1 : (rates[index] < 0 ? -1 : 0);
+        if (!direction) continue;  // A holding-only axis cannot emit a bad step.
+        const int32_t position = positions[index], target = targets[index];
+        const int32_t minimum = axis.minimum, maximum = axis.maximum;
         uint8_t limitShift = index ? 3 : 1;
         uint8_t limitBit = 1U << (limitShift + (direction > 0 ? 1 : 0));
         uint16_t reason = 0;
         if (direction && (activeInterlocks & limitBit)) reason = limitBit;
-        if (axis.position < axis.minimum || axis.position > axis.maximum) reason |= FAULT_CONFIGURATION;
+        if (position < minimum || position > maximum) reason |= FAULT_CONFIGURATION;
         // Guard the next step as well as the current position. Floating-point
         // trajectory rounding must never permit even one pulse beyond travel.
-        bool progressing = (direction > 0 && axis.position < axis.target)
-            || (direction < 0 && axis.position > axis.target);
-        if (progressing && ((direction > 0 && axis.position >= axis.maximum)
-                         || (direction < 0 && axis.position <= axis.minimum)))
+        bool progressing = (direction > 0 && position < target)
+            || (direction < 0 && position > target);
+        if (progressing && ((direction > 0 && position >= maximum)
+                         || (direction < 0 && position <= minimum)))
             reason |= FAULT_CONFIGURATION;
         if (reason) {
             pendingPulseFaults_ |= reason;
@@ -226,7 +240,7 @@ PulseOutput ControllerCore::pulseTick(uint8_t activeInterlocks) {
     const uint32_t threshold = PULSE_TIMER_HZ * 65536UL;
     for (uint8_t index = 0; index < 2; ++index) {
         PulseAxis &axis = pulse_[index];
-        int32_t rate = axis.rateQ16;
+        int32_t rate = rates[index];
         int8_t direction = rate > 0 ? 1 : (rate < 0 ? -1 : 0);
         if (direction && axis.direction != direction) {
             axis.direction = direction;
@@ -235,15 +249,15 @@ PulseOutput ControllerCore::pulseTick(uint8_t activeInterlocks) {
         }
         if (axis.direction > 0) output.direction |= 1U << index;
         if (axis.directionWait) { --axis.directionWait; continue; }
-        if (!direction || (direction > 0 && axis.position >= axis.target)
-                       || (direction < 0 && axis.position <= axis.target)) {
+        if (!direction || (direction > 0 && positions[index] >= targets[index])
+                       || (direction < 0 && positions[index] <= targets[index])) {
             axis.accumulator = 0;
             continue;
         }
         uint32_t magnitude = static_cast<uint32_t>(rate < 0 ? -rate : rate);
         axis.accumulator += magnitude;
         if (axis.accumulator >= threshold) {
-            int32_t next = axis.position + direction;
+            int32_t next = positions[index] + direction;
             axis.accumulator -= threshold;
             axis.position = next;
             output.steps |= 1U << index;
@@ -321,24 +335,39 @@ bool ControllerCore::validRecipe(const Recipe &recipe) const {
 
 float ControllerCore::phaseRadians(uint8_t index, uint64_t elapsedUs) const {
     const AxisRecipe &axisRecipe = recipe_.axes[index];
-    uint64_t seconds = elapsedUs / 1000000ULL;
-    uint32_t fractionUs = static_cast<uint32_t>(elapsedUs % 1000000ULL);
-    uint32_t turns = static_cast<uint32_t>(seconds * axisRecipe.frequencyQ32)
-        + static_cast<uint32_t>((static_cast<uint64_t>(fractionUs) * axisRecipe.frequencyQ32) / 1000000ULL)
-        + axisRecipe.initialPhaseQ32;
-    return static_cast<float>(static_cast<double>(turns) / Q32) * PI2;
+    // AVR 64-bit division in every target/velocity evaluation starves UART.
+    // Split 2^32 us into 4294 seconds + 967296 us using bounded 32-bit
+    // arithmetic for the entire 24 h run. Whole-second Q32 phase remains
+    // exact modulo one turn; only the current sub-second phase uses float.
+    // Recomputing from absolute time avoids cumulative integration drift.
+    const uint32_t high = static_cast<uint32_t>(elapsedUs >> 32);
+    const uint32_t low = static_cast<uint32_t>(elapsedUs);
+    uint32_t seconds, fractionUs;
+    if (high <= 20) {
+        const uint32_t remainder = high * 967296UL + low % 1000000UL;
+        seconds = high * 4294UL + low / 1000000UL + remainder / 1000000UL;
+        fractionUs = remainder % 1000000UL;
+    } else {
+        seconds = static_cast<uint32_t>(elapsedUs / 1000000ULL);
+        fractionUs = static_cast<uint32_t>(elapsedUs % 1000000ULL);
+    }
+    const uint32_t whole = seconds * static_cast<uint32_t>(axisRecipe.frequencyQ32) + axisRecipe.initialPhaseQ32;
+    float turns = static_cast<float>(whole) * (1.0f / 4294967296.0f)
+        + static_cast<float>(fractionUs) * .000001f * axisRecipe.frequencyHz;
+    turns -= static_cast<uint8_t>(turns);  // bounded to < 11 turns, frequency <= 10 Hz
+    return turns * PI2;
 }
 
 int32_t ControllerCore::trajectoryTarget(uint8_t index, uint64_t elapsedUs) const {
     const AxisRecipe &axisRecipe = recipe_.axes[index];
-    float position = axisRecipe.centerMm + axisRecipe.amplitudeMm * sinf(phaseRadians(index, elapsedUs));
+    float position;
     if (recipe_.mode) {
         uint64_t relativeUs = delayedTime(index, elapsedUs);
         float t = relativeUs * .000001f;
         float q = recipe_.mode == 2 ? .5f * (1 - cosf(PI2 * .5f * fminf(1, t / axisRecipe.rampS)))
                                    : .5f * (1 - cosf(phaseRadians(index, relativeUs)));
         position = axisRecipe.centerMm + (recipe_.mode == 3 ? 0 : axisRecipe.targetMm * q);
-    }
+    } else position = axisRecipe.centerMm + axisRecipe.amplitudeMm * sinf(phaseRadians(index, elapsedUs));
     int32_t steps = 0;
     if (!millimetersToSteps(index, position, steps)) return 0;
     if (steps < axes_[index].minimumSteps) steps = axes_[index].minimumSteps;
@@ -463,7 +492,7 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
         configuration.accelerationMmS2 = body.f32();
         uint8_t inverted = body.u8();
         if (!body.finished()) return BAD_LENGTH;
-        if (!canConfigure() || enabled_) return BAD_STATE;
+        if (!canConfigure() || faults_) return BAD_STATE;
         if (!validAxis(number) || inverted > 1
             || !finiteRange(configuration.stepsPerMm, 0.000001f, 1000000)
             || !finiteRange(configuration.minimumMm, -1000000, 1000000)
@@ -491,11 +520,20 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
         }
         return NO_ERROR;
     }
+    if (opcode == CLEAR_REFERENCES) {
+        if (!body.finished()) return BAD_LENGTH;
+        if (!canConfigure()) return BAD_STATE;
+        haltAll();
+        referenceMask_ = 0;
+        recipe_.configured = false;
+        return NO_ERROR;
+    }
     if (opcode == REFERENCE) {
         uint8_t number = body.u8();
         float machineMm = body.f32();
         if (!body.finished()) return BAD_LENGTH;
-        if (!canConfigure() || enabled_) return BAD_STATE;
+        // Record coordinates while stationary without releasing a vertical load.
+        if (!canConfigure() || faults_) return BAD_STATE;
         if (!validAxis(number)) return BAD_VALUE;
         uint8_t index = number - 1;
         int32_t steps;
@@ -636,6 +674,7 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
         if (!validAxis(number) || !isfinite(speed) || speed <= 0) return BAD_VALUE;
         uint8_t index = number - 1;
         if (!enabled_ || faults_ || (state_ != IDLE && state_ != MANUAL)) return BAD_STATE;
+        if (sampleRate_ > MAX_MOTION_SAMPLE_RATE_HZ) return UNSUPPORTED;
         if (!axisReady(index)) return NOT_READY;
         if (speed > axes_[index].maximumSpeedMmS) return LIMIT;
         MotionSnapshot motion;
@@ -695,6 +734,7 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
         if (!body.finished()) return BAD_LENGTH;
         if (!run) return BAD_VALUE;
         if (!enabled_ || faults_ || state_ != IDLE || !allStationary()) return BAD_STATE;
+        if (sampleRate_ > MAX_MOTION_SAMPLE_RATE_HZ) return UNSUPPORTED;
         if (!recipe_.configured || !validRecipe(recipe_) || !acquisitionRequested_
             || !lastSampleUs_ || nowUs - lastSampleUs_ > SAMPLE_STALE_US || interlocks_) return NOT_READY;
         for (uint8_t index = 0; index < 2; ++index) {
@@ -726,6 +766,7 @@ ErrorCode ControllerCore::command(uint8_t opcode, Reader &body, Writer &reply, u
             forceStart_[i] = calibration_[i].slope * (latestRaw_[i] * adcReferenceV_ / ADC_MAX_COUNT)
                             + calibration_[i].intercept - calibration_[i].tareN;
             controlForce_[i] = forceStart_[i]; forceVelocity_[i] = 0; trackingSince_[i] = 0;
+            trajectoryFeedForward_[i] = trajectoryVelocity(i, 0);
         }
         lastTrajectoryUs_ = nowUs;
         lastVelocityUs_ = nowUs;
@@ -794,7 +835,10 @@ void ControllerCore::service(uint64_t nowUs, uint8_t activeInterlocks) {
         lastTrajectoryUs_ = nowUs;
         uint64_t elapsed = nowUs - runStartUs_;
         for (uint8_t index = 0; index < 2; ++index)
-            if (recipe_.mode != 3 && (recipe_.axisMask & (1U << index))) setTarget(index, trajectoryTarget(index, elapsed));
+            if (recipe_.mode != 3 && (recipe_.axisMask & (1U << index))) {
+                setTarget(index, trajectoryTarget(index, elapsed));
+                trajectoryFeedForward_[index] = trajectoryVelocity(index, elapsed);
+            }
     }
     if (nowUs - lastVelocityUs_ < VELOCITY_UPDATE_US) return;
     uint64_t elapsedUs = nowUs - lastVelocityUs_;
@@ -816,7 +860,7 @@ void ControllerCore::service(uint64_t nowUs, uint8_t activeInterlocks) {
         float maximum = axes_[index].maximumSpeedMmS * axes_[index].stepsPerMm;
         if (enabled_ && axes_[index].configured && error) {
             if (state_ == RUNNING && (recipe_.axisMask & (1U << index))) {
-                float feedForward = trajectoryVelocity(index, nowUs - runStartUs_);
+                float feedForward = recipe_.mode == 3 ? forceVelocity_[index] : trajectoryFeedForward_[index];
                 desired = limitFloat(feedForward + (recipe_.mode == 3 ? 0 : static_cast<float>(error) * 100.0f), -maximum, maximum);
             } else {
                 maximum = fminf(maximum, manualSpeed_[index]);
@@ -905,7 +949,9 @@ void ControllerCore::writeCapabilities(Writer &writer) const {
     // Bits 0..6: DAQ, manual, sine, interlocks, clock, calibration, reference.
     // Bit 7: travel contacts are NO; a monitored stop auxiliary is always NC.
     // Bit 8: physical E-stop is external; no auxiliary input is monitored.
-    writer.u32(0x7f | 0x600 | (LIMIT_SWITCHES_NORMALLY_CLOSED ? 0x00 : 0x80)
+    // Bit 11: stationary mechanics/reference changes preserve driver holding.
+    // Bit 12: moving tests/jogs require <=250 Hz; 500 Hz is stationary only.
+    writer.u32(0x7f | 0x1e00 | (LIMIT_SWITCHES_NORMALLY_CLOSED ? 0x00 : 0x80)
                    | (MONITOR_ESTOP_AUXILIARY ? 0x00 : 0x100));
     writer.u8((axes_[0].configured ? 1 : 0) | (axes_[1].configured ? 2 : 0));
     writer.u8((calibration_[0].configured ? 1 : 0) | (calibration_[1].configured ? 2 : 0));

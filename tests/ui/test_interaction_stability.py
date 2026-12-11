@@ -9,7 +9,8 @@ from test_operator_ui import operator
 
 def test_notifications_do_not_move_tabs_or_buttons(operator):
     page, _, _ = operator
-    page.get_by_role('button', name='Machine setup', exact=True).click()
+    page.get_by_role('button', name='1. Prepare frame', exact=True).click()
+    page.locator('#frame-connection > summary').click()
     before = page.locator('#connect-device').bounding_box()
     tabs = page.locator('.tabs').bounding_box()
     page.evaluate("window.LoadFrameAPI.note('Inspect the connection settings.', true)")
@@ -23,7 +24,8 @@ def test_notifications_do_not_move_tabs_or_buttons(operator):
 
 def test_load_warning_does_not_shift_controls_while_the_operator_clicks(operator):
     page,c,_=operator
-    page.get_by_role('button',name='Machine setup',exact=True).click()
+    page.get_by_role('button',name='1. Prepare frame',exact=True).click()
+    page.locator('#frame-connection > summary').click()
     tabs=page.locator('.tabs').bounding_box()
     button=page.locator('#connect-device').bounding_box()
     c.device.set_load(1,1000)
@@ -37,7 +39,8 @@ def test_load_warning_does_not_shift_controls_while_the_operator_clicks(operator
 
 def test_one_connect_click_survives_slow_handshake_and_repeated_clicks(operator, monkeypatch):
     page, coordinator, _ = operator
-    page.get_by_role('button', name='Machine setup', exact=True).click()
+    page.get_by_role('button', name='1. Prepare frame', exact=True).click()
+    page.locator('#frame-connection > summary').click()
     page.locator('#disconnect-device').click()
     expect(page.locator('#connection-label')).to_contain_text('disconnected')
     calls = []
@@ -67,7 +70,8 @@ def test_mega_port_is_preferred_and_open_select_options_are_stable(operator, mon
         {'port': '/dev/fakeLegacy', 'description': 'n/a', 'usb': False},
     ]
     monkeypatch.setattr('loadframe.coordinator.serial_ports', lambda: list(ports))
-    page.get_by_role('button', name='Machine setup', exact=True).click()
+    page.get_by_role('button', name='1. Prepare frame', exact=True).click()
+    page.locator('#frame-connection > summary').click()
     page.locator('#disconnect-device').click()
     expect(page.locator('#connection-label')).to_contain_text('disconnected')
     page.locator('#device-mode').select_option('serial')
@@ -83,7 +87,7 @@ def test_mega_port_is_preferred_and_open_select_options_are_stable(operator, mon
     ports.append({'port': '/dev/fakeNewUSB', 'description': 'Another adapter', 'usb': True})
     page.wait_for_timeout(350)
     assert page.evaluate("window.portNodeBefore === document.getElementById('serial-port').firstChild")
-    page.locator('#page-settings h1').click()
+    page.locator('#page-position h1').click()
     expect(page.locator('#serial-port option[value="/dev/fakeNewUSB"]')).to_have_count(1)
     expect(page.locator('#serial-port')).to_have_value('/dev/fakeLegacy')
 
@@ -91,7 +95,7 @@ def test_mega_port_is_preferred_and_open_select_options_are_stable(operator, mon
 def test_positioning_explains_calibration_and_fault_blocks(operator):
     page, coordinator, _ = operator
     coordinator.calibrations[1] = None
-    page.get_by_role('button', name='Position actuators', exact=True).click()
+    page.get_by_role('button', name='1. Prepare frame', exact=True).click()
     expect(page.locator('#position-readiness')).to_contain_text('calibrations')
     for selector in ('.step-axis[data-axis="1"][data-direction="1"]', '.jog[data-axis="1"][data-direction="1"]'):
         expect(page.locator(selector)).to_be_disabled()

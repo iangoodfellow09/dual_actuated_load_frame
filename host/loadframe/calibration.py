@@ -232,7 +232,7 @@ class Calibration:
 
     @property
     def conversion_available(self) -> bool:
-        """Allow nominal display values without granting verified motion readiness."""
+        """Allow default conversion without claiming measured verification."""
         return self.ready or (self.source == "nominal" and self.nominal_spec is not None
                               and self.slope_N_per_V is not None and self.intercept_N is not None)
 

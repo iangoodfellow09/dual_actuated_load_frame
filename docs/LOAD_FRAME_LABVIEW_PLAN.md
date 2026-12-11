@@ -1,3 +1,20 @@
+## Operator and controller update — December 4, 2026
+
+Firmware 0.5.1 preserves motor holding during stationary references, mechanics
+changes and exit from step controls. Explicit Release holding remains available
+with a gravity/support acknowledgement. ADC safety processing is independent of
+UART capacity. All DAQ profiles use lossless batching; the transmitter fills its
+bounded byte budget across packet boundaries. Test starts accept the nominal
+default conversion and preserve its unverified provenance.
+
+Moving tests are limited to 250 Hz per channel after actual-Mega combined-load
+checks; 500 Hz remains a stationary live-acquisition profile.
+
+Daily GUI destinations are Prepare frame, Test setup, Live test, and Results,
+with commissioning and load-cell calibration collected under Settings. Force
+tare is in Test setup; physical references and jogging are in Prepare frame.
+The existing live charts and raw/filtered recording are retained.
+
 # Load frame system and LabVIEW implementation plan
 
 Prepared 2026-11-18. Reviewed firmware: `54d28f0`, version 0.3.0, on

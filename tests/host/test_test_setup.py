@@ -10,7 +10,7 @@ from conftest import wait_for
 
 
 def prepare(c, positions=(5, 10), force_polarity=1):
-    c.command({"action": "machine_config", "axes": [dict(steps_per_mm=100, minimum_mm=0, maximum_mm=30,
+    c.command({"action": "machine_config", "setup_confirmed": True, "axes": [dict(steps_per_mm=100, minimum_mm=0, maximum_mm=30,
         max_speed_mm_s=5, acceleration_mm_s2=20)] * 2})
     for axis in (1, 2):
         c.command({"action": "confirm_axis_setup", "axis": axis, "confirmed": True,
@@ -140,3 +140,43 @@ def test_attachment_direction_is_compiled_with_each_mounting_orientation(coordin
     r=plan();r['axes'][0]['target_up_mm']=.5;r['axes'][1]['target_up_mm']=.5
     coordinator.command({'action':'configure','recipe':r})
     assert [a.target_mm for a in coordinator.recipe.axes]==[.5,-.5]
+
+
+def test_recorded_force_targets_use_the_controller_wire_frequency(coordinator):
+    import struct
+    c=coordinator;prepare(c)
+    value=plan('force_cycle',duration=2);value['axes'][0]['frequency_hz']=.123456789
+    c.command({'action':'configure','recipe':value})
+    c.command({'action':'start','specimen':'wire precision'})
+    actual=struct.unpack('<f',struct.pack('<f',.123456789))[0]
+    assert c.recipe.axes[0].frequency_hz==actual
+    assert c.logger.manifest['recipe']['axes'][0]['frequency_hz']==actual
+    assert c.logger.manifest['requested_recipe']['axes'][0]['frequency_hz']==.123456789
+    import math
+    a=c.recipe.axes[0]
+    expected=a.force_low_N+(a.force_high_N-a.force_low_N)*.5*(1-math.cos(2*math.pi*actual*(86400-a.ramp_s)))
+    assert a.force_target(86400)==pytest.approx(expected,abs=1e-12)
+    c.command({'action':'stop'});wait_for(lambda:c.logger.finalized)
+
+
+def test_reference_setup_and_uncertainty_never_release_holding(coordinator):
+    c = coordinator
+    c.command({'action': 'machine_config', 'axes': [dict(steps_per_mm=100,
+        minimum_mm=0, maximum_mm=30, max_speed_mm_s=5, acceleration_mm_s2=20)] * 2})
+    c.command({'action': 'enable'})
+    calls = []; original = c.device.command
+    def tracked(op, *values):
+        calls.append(op); return original(op, *values)
+    c.device.command = tracked
+    for axis in (1, 2):
+        c.command({'action': 'confirm_axis_setup', 'axis': axis, 'confirmed': True,
+            'positive_is_extension': True, 'scale_measured': True, 'extends': 'up', 'force_polarity': 0})
+        c.command({'action': 'machine_zero', 'axis': axis, 'confirmed': True,
+            'fully_retracted': True, 'specimen_released': True})
+        c.command({'action': 'specimen_zero', 'axis': axis, 'confirmed': True, 'contact_confirmed': True})
+        assert c.device.status['enabled']
+    assert c.device.status['reference_mask'] == 3
+    c.command({'action': 'invalidate_positions'})
+    assert c.device.status['enabled'] and c.device.status['reference_mask'] == 0
+    assert c.device.status['fault_mask'] and all(a['machine_zero'] is None for a in c.test_setup.snapshot()['axes'])
+    assert not {Opcode.DISABLE, Opcode.MOVE, Opcode.JOG, Opcode.RUN_START}.intersection(calls)

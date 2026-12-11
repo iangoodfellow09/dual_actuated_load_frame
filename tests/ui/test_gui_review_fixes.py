@@ -26,6 +26,7 @@ def test_visible_draft_validation_and_named_presets(operator):
     assert coordinator.recipe.to_dict() == accepted
     page.locator('#axis-1-amplitude').fill('0.2')
     page.locator('#axis-2-amplitude').fill('0.2')
+    page.locator('.preset-tools > summary').click()
     page.locator('#preset-name').fill('Small alternating movement')
     page.locator('#save-preset').click()
     settle(page, lambda: page.locator('#recipe-presets option').count() == 2)
@@ -42,7 +43,7 @@ def test_visible_draft_validation_and_named_presets(operator):
 def test_manual_stop_connection_guards_and_invalid_setup_are_clear(operator):
     """Manual Stop works without a fault, and invalid setup cannot drop holding torque."""
     page, coordinator, _ = operator
-    page.get_by_role('button', name='Position actuators', exact=True).click()
+    page.get_by_role('button', name='1. Prepare frame', exact=True).click()
     page.locator('#jog-speed-1').fill('0.05')
     page.locator('#increment-1').fill('1')
     page.locator('.step-axis[data-axis="1"][data-direction="1"]').click()
@@ -55,7 +56,7 @@ def test_manual_stop_connection_guards_and_invalid_setup_are_clear(operator):
     assert coordinator.device.status['fault_mask'] == 0
     assert coordinator.device.status['enabled']
     before = dict(coordinator.device.status)
-    page.get_by_role('button', name='Machine setup', exact=True).click()
+    page.get_by_role('button', name='Settings', exact=True).click()
     page.locator('#machine-1-min').fill('10')
     page.locator('#machine-1-max').fill('0')
     page.locator('#save-mechanics').click()
@@ -70,7 +71,8 @@ def test_manual_stop_connection_guards_and_invalid_setup_are_clear(operator):
     assert coordinator.device.status['enabled']
     page.locator('#save-mechanics').click()
     page.locator('#confirm-action-accept').click()
-    settle(page, lambda: not coordinator.device.status['enabled'])
+    settle(page, lambda: coordinator.device.status['reference_mask'] == 0)
+    assert coordinator.device.status['enabled']
     assert coordinator.device.status['reference_mask'] == 0
 
 
@@ -82,7 +84,8 @@ def test_disconnect_requires_visible_stop_and_save(operator):
     page.locator('#axis-2-amplitude').fill('0.2')
     page.locator('#start-test').click()
     wait_phase(page, coordinator, {'Running'})
-    page.get_by_role('button', name='Machine setup', exact=True).click()
+    page.get_by_role('button', name='1. Prepare frame', exact=True).click()
+    page.locator('#frame-connection > summary').click()
     expect(page.locator('#connect-device')).to_be_disabled()
     expect(page.locator('#device-mode')).to_be_disabled()
     page.locator('#disconnect-device').click()
@@ -101,7 +104,7 @@ def test_calibration_point_correction_and_cancel_keep_active(operator):
     """Edit or exclude a draft point then cancel without replacing the active conversion."""
     page, coordinator, _ = operator
     active_id = coordinator.calibrations[0].calibration_id
-    page.get_by_role('button', name='Calibrate load cells', exact=True).click()
+    page.get_by_role('button', name='Settings', exact=True).click(); page.locator('#load-cell-settings > summary').click()
     page.locator('#cal-begin').click()
     assert coordinator.calibrations[0].calibration_id == active_id
     page.locator('#cal-unit').select_option('N')

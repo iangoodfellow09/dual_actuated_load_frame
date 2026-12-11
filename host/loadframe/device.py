@@ -272,7 +272,10 @@ class SerialDevice(Device):
         try:
             if self._exclusive_tty and self.serial.is_open:
                 import fcntl, termios
-                fcntl.ioctl(self.serial.fileno(), termios.TIOCNXCL)
+                try:
+                    fcntl.ioctl(self.serial.fileno(), termios.TIOCNXCL)
+                except OSError:
+                    pass  # A physically removed tty still needs its fd closed.
                 self._exclusive_tty = False
             self.serial.close()
         finally:
@@ -324,7 +327,7 @@ class SimulatedDevice(Device):
                              "minimum_rate_hz": 100, "maximum_rate_hz": 500, "rate_hz": 100,
                              "adc_reference_V": 5.0, "max_step_sps": 5000, "maximum_duration_ms": 86_400_000,
                              "supported_rates_hz": [100, 200, 250, 500], "feature_flags": 0x6FF,
-                             "test_control_supported": True, "experimental_rates_hz": [200, 250, 500],
+                             "test_control_supported": True, "held_setup_supported": True, "experimental_rates_hz": [200, 250, 500],
                              "limit_contact_type": "normally_open", "emergency_stop_contact_type": "normally_closed",
                              "emergency_stop_monitored": True,
                              "axis_config_mask": 3, "calibration_mask": 3}
@@ -389,19 +392,22 @@ class SimulatedDevice(Device):
             elif opcode == Opcode.SET_AXIS:
                 self._require_idle()
                 axis, steps, lo, hi, speed, accel, invert = values
-                if self._enabled:
-                    raise DeviceError("Disable the drivers before changing mechanical configuration")
+                if self._fault:
+                    raise DeviceError("Reset the fault before changing mechanical configuration")
                 self._reference_mask &= ~(1 << (axis - 1))
                 # Match the Core wire range. Raw-pulse coordinates can request
                 # 5,000 coordinate units/s; normal GUI mechanics retain their bounds.
                 self.configs[axis - 1] = AxisConfig.from_dict(dict(steps_per_mm=steps, minimum_mm=lo,
                     maximum_mm=hi, max_speed_mm_s=speed, acceleration_mm_s2=accel,
                     invert_direction=bool(invert)), maximum_speed=1_000_000)
+            elif opcode == Opcode.CLEAR_REFERENCES:
+                self._require_idle()
+                self._reference_mask = 0
             elif opcode == Opcode.REFERENCE:
                 self._require_idle()
                 axis, position = values
-                if self._enabled:
-                    raise DeviceError("Disable the drivers before establishing a physical reference")
+                if self._fault:
+                    raise DeviceError("Reset the fault before establishing a physical reference")
                 self._position[axis - 1] = self._target[axis - 1] = position
                 self._zero_steps[axis - 1] = round(position * self.configs[axis - 1].steps_per_mm)
                 self._reference_mask |= 1 << (axis - 1)

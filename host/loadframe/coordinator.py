@@ -24,7 +24,7 @@ from .device import Device, SerialDevice, SimulatedDevice, serial_ports
 from .errors import DeviceError, LoadFrameError, RecordingError, ValidationError
 from .models import AxisConfig, Recipe, axis_index, finite
 from .manual import ManualControl
-from .protocol import EventCode, MachineState, Opcode, Sample
+from .protocol import COMMAND_STRUCTS, EventCode, MachineState, Opcode, Sample
 from .recording import RunLogger, export_csv, sample_values
 from .loadcell_defaults import nominal_calibration, profile_spec, WARNING_LBF
 from .filtering import MeasurementFilter, calibration_window, filter_spec
@@ -357,9 +357,9 @@ class Coordinator:
 
     def _confirm_setup(self, request: dict[str, Any], device: Device,
                        changing_calibration: bool = False) -> None:
-        """Require explicit operator acknowledgement before disarming or invalidating calibration."""
+        """Require acknowledgement before changing reference/calibration assumptions."""
         if (device.status.get("enabled") or changing_calibration) and request.get("setup_confirmed") is not True:
-            raise ValidationError("Confirm the setup change: drivers may be disabled and references or calibrations must be restored")
+            raise ValidationError("Confirm the setup change: affected references or calibrations must be restored")
 
     def _draft(self, channel: int) -> Calibration:
         """Return only the editable draft; saved active conversions remain unchanged."""
@@ -677,8 +677,10 @@ class Coordinator:
             {"code": "fault", "ready": not status.get("fault_mask"), "message": "No latched fault" if not status.get("fault_mask") else "Clear the fault cause and press Reset Fault"},
             {"code": "axes", "ready": mechanical_ready, "message": "Machine settings applied" if mechanical_ready else "Apply verified mechanical settings and travel limits for normal operation"},
             {"code": "reference", "ready": reference_ready, "message": "Machine reference set" if reference_ready else "Establish each actuator's physical reference for normal operation"},
-            {"code": "calibration", "ready": all(cal and cal.ready and cal.calibration_id for cal in self.calibrations),
-             "message": "Both load cells calibrated" if all(cal and cal.ready and cal.calibration_id for cal in self.calibrations) else "Calibrate, independently verify, and save both load cells"},
+            {"code": "calibration", "ready": all(self._control_calibration_compatible(ch) for ch in (1, 2)),
+             "warning": any(cal and cal.source == "nominal" for cal in self.calibrations),
+             "message": "Default calibration active · nominal / unverified force" if all(self._control_calibration_compatible(ch) for ch in (1, 2)) and any(cal.source == "nominal" for cal in self.calibrations)
+             else "Both load cells calibrated" if all(self._control_calibration_compatible(ch) for ch in (1, 2)) else "Select default calibration or save a compatible measured calibration for both cells"},
             {"code": "idle", "ready": status.get("state") in {"IDLE", "DISARMED"} and self.phase not in {"Starting", "Approaching start position", "Stopping", "Saving Results"},
              "message": "Ready for a new test" if status.get("state") in {"IDLE", "DISARMED"} else "Stop the current motion before starting another test"},
         ])
@@ -694,7 +696,7 @@ class Coordinator:
         fresh = time.monotonic() - self._last_sample_at <= .5
         valid = bool(latest) and flags & 3 == 3 and not flags & (12 | 256 | 512 | 1024 | 2048)
         forces = [latest.get("cell1_force_N"), latest.get("cell2_force_N")]
-        calibrated = all(cal and cal.ready and cal.calibration_id for cal in self.calibrations)
+        calibrated = all(self._control_calibration_compatible(ch) for ch in (1, 2))
         forces_valid = calibrated and all(isinstance(value, (int, float)) and math.isfinite(value) for value in forces)
         within = forces_valid and all(lo <= value <= hi for value, lo, hi in
                                       zip(forces, self.recipe.force_min_N, self.recipe.force_max_N))
@@ -703,13 +705,13 @@ class Coordinator:
         elif not valid:
             sensor_reason, sensor_message = "voltage", "Check sensor voltage and calibrated range"
         elif not calibrated:
-            sensor_reason, sensor_message = "calibration", "Calibrate, independently verify, and save both load cells for normal motion and tests; nominal readings do not fulfill this check"
+            sensor_reason, sensor_message = "calibration", "Select default calibration or save compatible measured calibrations for both load cells"
         elif not forces_valid:
-            sensor_reason, sensor_message = "force_unavailable", "Wait for valid calibrated force readings from both load cells"
+            sensor_reason, sensor_message = "force_unavailable", "Wait for valid force readings from both active conversions"
         elif not within:
             sensor_reason, sensor_message = "force_limit", "Applied load is outside the configured untared force limits"
         else:
-            sensor_reason, sensor_message = "ready", "Fresh calibrated loads are within the stop limits"
+            sensor_reason, sensor_message = "ready", "Fresh force readings are within the stop limits"
         checks.append({"code": "sensors", "ready": valid and fresh and within,
                        "reason": sensor_reason, "message": sensor_message})
         try:
@@ -718,6 +720,10 @@ class Coordinator:
         except ValidationError as exc:
             checks.append({"code": "recipe", "ready": False, "message": str(exc)})
         checks.extend(self.test_setup.checks(self.recipe))
+        maximum = device.capabilities.get("maximum_motion_rate_hz", device.capabilities.get("maximum_rate_hz", 100))
+        checks.append({"code": "motion_rate", "ready": self.recipe.rate_hz <= maximum,
+            "message": f"Test acquisition is within the {maximum} Hz motion limit" if self.recipe.rate_hz <= maximum
+            else f"Choose {maximum} Hz or lower for actuator motion. 500 Hz is currently for stationary live acquisition."})
         return checks
 
     def manual_readiness(self, axis: int | None = None) -> list[dict[str, Any]]:
@@ -731,11 +737,7 @@ class Coordinator:
         mask = (1 << (axis - 1)) if axis is not None else 3
         label = f"actuator {axis}" if axis is not None else "both actuators"
         faults = self._fault_details(int(status.get("fault_mask", 0)))
-        compatible = all(cal and cal.ready and cal.calibration_id and cal.channel == channel
-                         and cal.simulated == device.simulated
-                         and cal.adc_bits == device.capabilities.get("adc_bits", 10)
-                         and abs(cal.reference_V - device.capabilities.get("adc_reference_V", 5)) <= 1e-5
-                         for channel, cal in enumerate(self.calibrations, 1))
+        compatible = all(self._control_calibration_compatible(ch) for ch in (1, 2))
         force_limits = all(math.isfinite(lo) and math.isfinite(hi) and lo < hi
                            for lo, hi in zip(self.recipe.force_min_N, self.recipe.force_max_N))
         checks.extend([
@@ -753,9 +755,10 @@ class Coordinator:
              "message": f"Physical reference established for {label}" if status.get("reference_mask", 0) & mask == mask and not self._mechanics_need_reapply
              else f"Establish the known physical reference for {label} in Machine Setup"},
             {"code": "calibration", "ready": bool(compatible),
-             "message": "Both saved load-cell calibrations match this device" if compatible
-             else "Calibrate, independently verify, and save both real load-cell measurement chains" if not device.simulated
-             else "Save compatible verified calibrations for both simulated load cells"},
+             "warning": any(cal and cal.source == "nominal" for cal in self.calibrations),
+             "message": "Default calibration active · nominal / unverified force" if compatible and any(cal.source == "nominal" for cal in self.calibrations)
+             else "Both measured load-cell calibrations match this device" if compatible
+             else "Select compatible default or measured calibrations for both load cells"},
             {"code": "force_limits", "ready": force_limits,
              "message": "Force stop limits configured" if force_limits else "Set valid minimum and maximum force limits for both load cells"},
             {"code": "capture", "ready": not self.capture.get("active"),
@@ -770,6 +773,10 @@ class Coordinator:
                            "message": "Use the bounded step-check buttons while the calibration bypass is active"})
         sensors = next(item for item in self.readiness() if item["code"] == "sensors")
         checks.append(dict(sensors))
+        maximum = device.capabilities.get("maximum_motion_rate_hz", device.capabilities.get("maximum_rate_hz", 100))
+        if status.get("rate_hz", 100) > maximum:
+            checks.append({"code": "motion_rate", "ready": False,
+                "message": f"Apply {maximum} Hz or lower in Test setup before jogging; 500 Hz is stationary only"})
         by_code = {item["code"]: item for item in checks}
         if not device.capabilities.get("emergency_stop_monitored", True):
             by_code["interlocks"]["message"] = "Physical E-stop cuts actuator power directly; Arduino does not monitor it"
@@ -849,22 +856,35 @@ class Coordinator:
                                    if not (field == "result" and job.get("kind") == "read_run_data")}
                              for key, job in list(self.jobs.items())}, "ui_health_timeout_s": UI_HEALTH_TIMEOUT_S}
 
+    def _control_calibration_compatible(self, channel: int, calibration: Calibration | None = None) -> bool:
+        device = self.device
+        cal = calibration or self.calibrations[channel - 1]
+        return bool(device and cal and cal.conversion_available
+                    and (cal.source == "nominal" or cal.ready and cal.calibration_id)
+                    and cal.channel == channel and cal.simulated == device.simulated
+                    and cal.adc_bits == device.capabilities.get("adc_bits", 10)
+                    and abs(cal.reference_V - device.capabilities.get("adc_reference_V", 5)) <= 1e-5)
+
     def _upload_calibration(self, channel: int, calibration: Calibration | None = None,
                             tare_N: float | None = None) -> None:
         """Read back a bounded calibration representation used for local force decisions."""
         device = self._require_device()
         calibration = calibration or self.calibrations[channel - 1]
-        if not calibration or not calibration.ready or not calibration.calibration_id:
-            raise ValidationError("Save a verified calibration first")
+        if not calibration or not self._control_calibration_compatible(channel, calibration):
+            raise ValidationError("Select a compatible default or measured calibration first")
         if calibration.simulated != device.simulated:
             raise ValidationError("Simulation and physical sensor calibrations must not be mixed")
         if calibration.channel != channel:
             raise ValidationError("Saved calibration belongs to a different load-cell channel")
         if calibration.adc_bits != device.capabilities.get("adc_bits", 10) or abs(calibration.reference_V - device.capabilities.get("adc_reference_V", 5)) > 1e-5:
             raise ValidationError("Calibration ADC/reference settings differ from this controller; recalibrate the measurement chain")
-        identity = int(hashlib.sha256(calibration.calibration_id.encode()).hexdigest()[:8], 16) or 1
+        key = (json.dumps({"source": "nominal", "channel": channel, "profile": calibration.nominal_spec,
+                           "reference_V": calibration.reference_V, "adc_bits": calibration.adc_bits}, sort_keys=True)
+               if calibration.source == "nominal" else calibration.calibration_id)
+        identity = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) or 1
+        maximum = min(calibration.maximum_voltage_V, device.capabilities.get("adc_reference_V", 5))
         device.command(Opcode.SET_CAL, channel, identity, calibration.slope_N_per_V, calibration.intercept_N,
-                       calibration.minimum_voltage_V, calibration.maximum_voltage_V,
+                       calibration.minimum_voltage_V, maximum,
                        self.tares_N[channel - 1] if tare_N is None else tare_N)
         device.command(Opcode.GET_STATE)
         if device.status.get(f"calibration_id{channel}") != identity:
@@ -1263,7 +1283,7 @@ class Coordinator:
             self.phase = "Stopping"
             self._require_device().command(Opcode.RUN_STOP)
         with self._operations:
-            if action in {"confirm_axis_setup", "machine_zero", "specimen_zero", "invalidate_positions"}:
+            if action in {"confirm_axis_setup", "machine_zero", "specimen_zero", "invalidate_positions", "restore_confirmed_positions"}:
                 return self.test_setup.command(action, request)
             if action == "manual_enable":
                 return self.manual_control.enable(request)
@@ -1326,8 +1346,8 @@ class Coordinator:
                     raise ValidationError("Provide both actuator machine configurations")
                 configs = [AxisConfig.from_dict(item) for item in axes]
                 self._confirm_setup(request, device)
-                if device.status.get("enabled"):
-                    device.command(Opcode.DISABLE)
+                if device.status.get("enabled") and not device.capabilities.get("held_setup_supported"):
+                    raise ValidationError("Update the Mega to firmware 0.5.1 before changing mechanics with motor holding enabled")
                 for index, config in enumerate(configs, 1):
                     device.command(Opcode.SET_AXIS, index, config.steps_per_mm, config.minimum_mm, config.maximum_mm,
                                    config.max_speed_mm_s, config.acceleration_mm_s2, int(config.invert_direction))
@@ -1347,8 +1367,8 @@ class Coordinator:
                 if not config.minimum_mm <= position <= config.maximum_mm:
                     raise ValidationError("Known reference is outside machine travel")
                 self._confirm_setup(request, device)
-                if device.status.get("enabled"):
-                    device.command(Opcode.DISABLE)
+                if device.status.get("enabled") and not device.capabilities.get("held_setup_supported"):
+                    raise ValidationError("Update the Mega to firmware 0.5.1 to record references with motor holding enabled")
                 device.command(Opcode.REFERENCE, axis, position)
                 self.test_setup.origins[axis - 1] = self.test_setup.specimen[axis - 1] = None
                 return {"axis": axis, "position_mm": position}
@@ -1450,7 +1470,7 @@ class Coordinator:
                         # device TARE would sample a later ADC scan and could disagree.
                         self.tares_N[channel - 1] = offset
                         calibration = self.calibrations[channel - 1]
-                        if calibration and calibration.ready:
+                        if self._control_calibration_compatible(channel, calibration):
                             self._upload_calibration(channel)
                             device.command(Opcode.SET_FORCE_LIMIT, channel, self.recipe.force_min_N[channel - 1], self.recipe.force_max_N[channel - 1])
                     self._event("force_tare", {"offsets_N": offsets, "basis": "cleared" if action == "clear_tare" else "recent stable averaged voltage"})
@@ -1641,6 +1661,7 @@ class Coordinator:
             raise RecordingError(f"Cannot create run files: {exc}") from exc
         self.output_dir = output
         self.logger = logger
+        logger.manifest["requested_recipe"] = self.recipe.to_dict()
         logger.manifest["test_setup"] = self.test_setup.snapshot()
         logger.manifest["force_control"] = {"enabled": self.recipe.control_mode == "force_cycle",
             "update_hz": 100, "feedback_filter": "20 Hz one-pole at 100 Hz", "controller": "bounded proportional velocity, acceleration limited, no integral",
@@ -1675,10 +1696,26 @@ class Coordinator:
                         axis.force_low_N, axis.force_high_N, axis.force_gain_mm_s_N, axis.control_speed_mm_s,
                         axis.control_min_mm, axis.control_max_mm, axis.tracking_tolerance_N, axis.force_polarity))
             if self.recipe.control_mode == "position_sine":
-                device.command(Opcode.SET_RECIPE, round(self.recipe.duration_s * 1000), mask, *values)
+                opcode = Opcode.SET_RECIPE
+                body = (round(self.recipe.duration_s * 1000), mask, *values)
+                fields = ("center_mm", "amplitude_mm", "frequency_hz", "phase_deg")
+                header = 2
             else:
                 code = {"displacement_cycle": 1, "displacement_once": 2, "force_cycle": 3}[self.recipe.control_mode]
-                device.command(Opcode.SET_TEST, round(self.recipe.duration_s * 1000), mask, code, *values)
+                opcode = Opcode.SET_TEST
+                body = (round(self.recipe.duration_s * 1000), mask, code, *values)
+                fields = ("center_mm", "target_mm", "frequency_hz", "phase_deg", "ramp_s", "force_low_N", "force_high_N",
+                          "force_gain_mm_s_N", "control_speed_mm_s", "control_min_mm", "control_max_mm", "tracking_tolerance_N", "force_polarity")
+                header = 3
+            # Force-target reconstruction must use the accepted binary32 values.
+            # A tiny frequency rounding error can otherwise accumulate over 24 h.
+            layout = COMMAND_STRUCTS[opcode]
+            accepted = layout.unpack(layout.pack(*body))
+            device.command(opcode, *accepted)
+            for i, axis in enumerate(self.recipe.axes):
+                for field, value in zip(fields, accepted[header + i*len(fields):header + (i+1)*len(fields)]):
+                    setattr(axis, field, value % 360 if field == "phase_deg" else value)
+            logger.manifest["recipe"] = self.recipe.to_dict()
             # Approach monitoring protects the fixture but is separate from recorded test scans.
             device.command(Opcode.ACQ_START)
             self._wait_fresh_samples(device)
@@ -1686,6 +1723,15 @@ class Coordinator:
                 raise ValidationError("Start cancelled by operator")
             if not device.status.get("enabled"):
                 device.command(Opcode.ENABLE)
+                # DM542T requires enable setup before the first STEP edge.
+                deadline = time.monotonic() + .2
+                while time.monotonic() < deadline:
+                    if self._cancel_start.is_set():
+                        raise ValidationError("Start cancelled by operator")
+                    time.sleep(.01)
+                device.command(Opcode.GET_STATE)
+                if not device.status.get("enabled") or device.status.get("fault_mask"):
+                    raise DeviceError("Motor holding could not be established before test start")
             self.phase = "Approaching start position"
             self._event("approach_started", {"centers_mm": [axis.center_mm for axis in self.recipe.axes]})
             for index, axis in enumerate(self.recipe.axes):

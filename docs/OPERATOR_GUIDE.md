@@ -22,12 +22,14 @@ anything that must be corrected before starting a test. Machine Setup also shows
 the individual emergency-stop and limit-switch contact states.
 
 Real operation requires the installed switch/stop wiring and mechanical setup
-described in [the wiring guide](HARDWARE_WIRING.md). The travel-limit switches are not installed yet. Firmware 0.5.0 uses NO
+described in [the wiring guide](HARDWARE_WIRING.md). The travel-limit switches are not installed yet. Firmware 0.5.1 uses NO
 contacts on D23–D26 that close at the limits. The physical emergency stop cuts
 actuator power directly; D22 is unused and its status is not monitored by
 Arduino. GUI Stop All and watchdogs remain active. Use GUI Stop All before
 restoring power after a physical stop, then verify the physical references.
-The GUI reports the profile advertised by the connected firmware.
+The GUI reports the profile advertised by the connected firmware. The connected
+application owns the serial port exclusively; disconnect before opening another
+serial tool or uploading firmware.
 
 ## Load cell defaults and the 200 lbf warning
 
@@ -112,11 +114,11 @@ shows monitoring unavailable rather than reporting a healthy load. This is a
 visual warning, not a new automatic stop; the test's existing force stop limits
 remain separate and unchanged.
 
-Open **Calibrate load cells → View nominal voltage / force reference table** to
+Open **Settings → Calibrate load cells → View nominal voltage / force reference table** to
 see the signed mapping. These reference rows are specifications, not captured
-weight measurements. The preset is labeled **nominal / unverified** and does not
-satisfy the independently verified calibration requirement for normal distance
-motion and automatic tests. To verify the actual chain, capture signed reference
+weight measurements. The preset is labeled **nominal / unverified** and is accepted for normal
+distance motion and automatic tests. It does not claim independent measurement
+verification. To verify the actual chain, capture signed reference
 loads using **N force** or **lbf force**, fit, check with an independent load, then
 save and activate each cell's calibration. Mass units retain their usual positive
 weight convention; use signed force units when specifying tension.
@@ -129,7 +131,7 @@ nominal versus verified conversions and preserve the reference specification.
 
 ## Position and zero
 
-Open **Position Actuators** and choose **Motor steps** or **Distance · mm**.
+Open **Prepare frame** and choose **Motor steps** or **Distance · mm**.
 
 **Motor steps** is the manual workflow for the current uncalibrated frame:
 
@@ -138,7 +140,7 @@ Open **Position Actuators** and choose **Motor steps** or **Distance · mm**.
    8× uses OFF/OFF/ON/ON. Switch off driver power before changing physical DIP
    switches. Leave SW1–SW4 unchanged. Resolution and acceleration are locked
    while manual controls are enabled.
-2. Press **Enable manual control**, read the warning, and confirm the physical
+2. Press **Enable step controls**, read the warning, and confirm the physical
    driver setting. This requests holding without movement. Use only with the
    mechanism unloaded and clear and the physical E-stop available. Slow (5 full
    motor steps/s) is selected initially. In 8× mode, speeds run through 625; in
@@ -155,7 +157,7 @@ Open **Position Actuators** and choose **Motor steps** or **Distance · mm**.
 4. Enter a whole **Step amount** from 1 to 1,000 full motor steps, then click
    **Step Out** or **Step In** once. Long steps run without blocking the GUI.
 5. **Stop Motion** stops both axes and retains holding torque. **Disable manual
-   control** stops movement and releases motor holding.
+   control** stops movement and preserves motor holding.
 
 The operator confirmed both drivers were changed to **full-step** on 2026-11-30:
 one full motor step is one Arduino STEP pulse. The alternative 8× profile uses
@@ -238,21 +240,21 @@ Under **Use a previous verified calibration**, refresh the list and select the
 correct sensor/channel measurement chain. The application offers compatible
 verified calibrations for the current device mode and ADC reference.
 
-## Prepare a specimen-relative test (firmware 0.5.0)
+## Prepare a specimen-relative test (firmware 0.5.1)
 
-Use the three preparation steps at the top of **Test setup**:
+Complete the reference steps beside the jog controls in **Prepare frame**:
 
-1. In **Machine setup → Verify each actuator**, observe small unloaded moves.
+1. In **Settings → Verify each actuator**, observe small unloaded moves.
    Positive movement must physically extend the actuator. Correct DIR inversion
    and repeat if necessary. Measure actual STEP pulses/mm and usable stroke at
    the physical driver resolution; apply minimum travel **0 mm** and the measured
    usable maximum. Confirm whether extension moves each attachment up or down.
    Force cycling additionally needs an observed signed force response to extension.
 2. Position **both** actuators fully retracted with the specimen released, then
-   disable manual motor-step control/holding. Confirm **fully retracted zero**
+   exit step controls (holding remains on). Confirm **fully retracted zero**
    separately for each axis. This records a physical observation and sends no
    movement. There is no automatic homing search while home switches are absent.
-   Reapply normal measured mechanics after using motor-step control.
+   Exiting step controls restores the saved normal mechanical settings.
 3. Position each attachment at the specimen using calibrated distance controls.
    Set each **specimen contact zero** independently while stationary. This changes
    neither machine zero, travel limits, nor force tare. Keep motor holding enabled
@@ -261,7 +263,7 @@ Use the three preparation steps at the top of **Test setup**:
 A display-distance zero cannot complete these steps. Machine and specimen
 references are session observations, not restored power-on positions. Use
 **Power interrupted / position uncertain** after an external E-stop, driver-power
-loss, suspected stall or manual displacement. It disables holding and clears
+loss, suspected stall or manual displacement. It inhibits motion, preserves existing holding, and clears
 both reference stages. Connection never retracts an attached specimen.
 
 Choose **Test behavior**:
@@ -301,7 +303,9 @@ requested frequency and amplitude is the first response to a tracking fault.
 New run CSVs include `axisN_machine_est_mm`, `axisN_test_est_mm` (positive
 extension), `axisN_test_up_mm` (positive physical up), and
 `cellN_target_net_force_N`. Targets are reconstructed from the device-reported
-starting forces, start timestamp and saved recipe. The Live test graph overlays
+starting forces, start timestamp and accepted controller parameters. The
+requested recipe is retained separately from the controller’s binary32 values
+to keep long-run target reconstruction consistent with the command sent. The Live test graph overlays
 load targets with dash-dot lines. The displayed/saved 25 Hz measurement filter
 is separate from the controller's 20 Hz feedback filter. All raw counts, raw
 voltages/forces and filtered measurements remain saved together. `metadata.json`
@@ -310,7 +314,7 @@ termination reason. Position remains an emitted-step estimate.
 
 ## Acquisition rate
 
-Firmware 0.5.0 offers **100, 200, 250 and 500 scans/s per load cell** over
+Firmware 0.5.1 offers **100, 200, 250 and 500 scans/s per load cell** over
 115200-baud serial. A 500 Hz scan contains two sequential voltage conversions,
 for 1,000 readings/s total; the channels are not simultaneous. Lossless transport compression preserves each original count, timestamp, state,
 position and target before CSV conversion. ADC resolution remains 10 bits. Higher rates do not remove electrical noise or improve voltage
@@ -423,3 +427,44 @@ Correct the indicated condition, then retry the relevant action. Do not repeated
 press a motion command after an uncertain connection error; reconnect and inspect
 the actual machine state first. Technician diagnostics are kept in the
 application state/log files; normal operation does not require a terminal.
+
+## Holding and workspace layout (0.5.1)
+
+Prepare frame contains connection, driver holding, jog/step controls, machine
+zeros, and specimen zeros. Test setup contains force readings/tare, test targets,
+timing, data acquisition and recording. Live test keeps the existing plots and
+recording view. Results contains saved tests and CSV export. Settings contains
+mechanics, direction observations and the expandable load-cell calibration tools.
+
+Force tare changes the displayed/net test load. Specimen zero changes the test
+position origin. Machine zero records full retraction. These are separate actions.
+
+Stationary reference and mechanical-setting commands now preserve holding.
+Exiting step controls restores the mechanical settings and clears references,
+without releasing either motor. Stop Test and electronic Stop All retain
+holding. **Release holding…** explicitly warns about gravity and requires the
+operator to support both actuators; it clears physical references.
+Controller reset, firmware upload and actuator-power loss can still release
+holding: mechanically support the axes before these operations. The existing
+physical E-stop cuts actuator power and is not a mechanical brake.
+
+The nominal default calibration is accepted for tests and remains labeled
+nominal/unverified in the GUI and run files. It does not remove raw force stops,
+voltage validity checks, reference requirements, or motion-envelope limits.
+
+The 0.5.1 transmitter batches two full-resolution scans at 100 Hz, four at
+200/250 Hz, and twelve at 500 Hz. ADC safety processing drains the bounded scan
+ring independently of available serial-output slots. Output overflow is counted
+and stops active motion rather than delaying ADC processing until a misleading
+stale-sensor fault. The 50 ms stale-input threshold remains unchanged.
+
+The 0.5.1 STEP ISR runs at 5 kHz and finishes each 5 µs high pulse in the
+same interrupt. Direction changes wait a full 200 µs tick before a STEP edge.
+The command ceiling remains 5,000 STEP pulses/s per axis; device timestamps
+are quantized at 200 µs. This frees ADC/UART processing time during motion.
+
+**Acquisition during motion:** choose 100, 200 or 250 Hz per channel. 500 Hz is
+currently available for stationary live readings only. The GUI explains this
+before Start and the controller independently rejects MOVE/JOG/ARM at 500 Hz.
+The real-board combined-motion check at 500 Hz exceeded its processing/serial
+budget. This restriction does not change the local raw-force stop checks.

@@ -47,7 +47,7 @@ def test_variable_full_steps_both_axes_and_all_speed_presets(raw_core):
     assert c.latest['axis1_position_est_mm'] is None
     assert c.device.status['calibration_mask'] == 0 and not c.device.status['fault_mask']
     c.command({'action': 'manual_disable'})
-    assert not c.device.status['enabled'] and c.device.status['reference_mask'] == 0
+    assert c.device.status['enabled'] and c.device.status['reference_mask'] == 0
 
 
 def test_extended_speed_presets_and_625_step_rate_on_production_core(raw_core):

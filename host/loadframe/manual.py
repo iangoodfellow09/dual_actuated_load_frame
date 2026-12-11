@@ -77,6 +77,8 @@ class ManualControl:
         acceleration = finite(request.get('acceleration_full_steps_s2', self.acceleration), 'Manual acceleration', 10, 100000)
         device.command(Opcode.GET_STATE)
         c._check_unloaded_inputs(device, allow_travel_inputs=True)
+        if device.status.get('rate_hz', 100) > device.capabilities.get('maximum_motion_rate_hz', 500):
+            raise ValidationError('Apply 250 Hz or lower in Test setup before manual movement; 500 Hz is stationary only')
         positions = [int(device.status[f"position{i}_steps"]) for i in (1, 2)]
         if any(abs(value) >= COUNTER_BOUND for value in positions):
             raise ValidationError("Controller counters need review before enabling manual movement")
@@ -89,7 +91,8 @@ class ManualControl:
                             "physical_travel_limits_verified": False}
         self.motion = None
         try:
-            device.command(Opcode.DISABLE)
+            if device.status.get("enabled") and not device.capabilities.get("held_setup_supported"):
+                raise ValidationError("Update the Mega to firmware 0.5.1 before changing manual controls while holding")
             for axis, position in enumerate(positions, 1):
                 device.command(Opcode.SET_AXIS, axis, 1.0, -float(COUNTER_BOUND), float(COUNTER_BOUND),
                                float(self.pulse_limit()), float(acceleration * microsteps),
@@ -105,7 +108,7 @@ class ManualControl:
             return self.snapshot()
         except Exception:
             c.unloaded_check = None
-            device.command(Opcode.DISABLE)
+            device.command(Opcode.STOP_ALL)
             raise
 
     def _require(self, request):
@@ -121,6 +124,8 @@ class ManualControl:
         if (device.status.get("reference_mask") != 3
                 or any(device.status.get(f"steps_per_mm{i}") != 1 for i in (1, 2))):
             raise ValidationError("Manual controller settings changed; disable and enable manual controls again")
+        if device.status.get('rate_hz', 100) > device.capabilities.get('maximum_motion_rate_hz', 500):
+            raise ValidationError('Apply 250 Hz or lower in Test setup before manual movement; 500 Hz is stationary only')
         return device
 
     def _values(self, request):
@@ -214,12 +219,28 @@ class ManualControl:
         if self.mode:
             self.stop()
             device = self.owner._require_device()
-            device.command(Opcode.DISABLE)
+            device.command(Opcode.RUN_STOP)
+            deadline = time.monotonic() + 2
+            while device.status.get("state") in {"MANUAL", "STOPPING"}:
+                if time.monotonic() > deadline:
+                    raise ValidationError("Manual movement has not stopped; holding remains enabled")
+                time.sleep(.01)
+                device.command(Opcode.GET_STATE)
+            if not device.capabilities.get("held_setup_supported"):
+                raise ValidationError("Update the Mega to firmware 0.5.1 to exit manual controls without releasing holding")
+            # Restore real units while held. Physical origins must be confirmed
+            # again because the commissioning session bypassed the travel model.
+            for axis, cfg in enumerate(self.owner.configs, 1):
+                device.command(Opcode.SET_AXIS, axis, cfg.steps_per_mm, cfg.minimum_mm, cfg.maximum_mm,
+                               cfg.max_speed_mm_s, cfg.acceleration_mm_s2, int(cfg.invert_direction))
             device.command(Opcode.GET_STATE)
             self.owner.unloaded_check = None
+            self.owner._mechanics_need_reapply = False
+            self.owner.test_setup.origins = [None, None]
+            self.owner.test_setup.specimen = [None, None]
             self.owner.phase = "Connected/Disarmed"
         self.motion = None
-        return {"enabled": False}
+        return {"enabled": False, "holding_preserved": True}
 
     def observe(self, status):
         if not self.mode:

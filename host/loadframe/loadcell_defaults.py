@@ -34,8 +34,8 @@ def profile_spec() -> dict:
     }
 
 
-def nominal_calibration(channel: int, reference_V: float = 5.0, adc_bits: int = 10):
-    """Provide live nominal conversion without claiming independent verification."""
+def nominal_calibration(channel: int, reference_V: float = 5.0, adc_bits: int = 10, *, simulated: bool = False):
+    """Provide the user-authorized default conversion, explicitly unverified."""
     from .calibration import Calibration
 
     return Calibration(
@@ -45,6 +45,7 @@ def nominal_calibration(channel: int, reference_V: float = 5.0, adc_bits: int = 
         slope_N_per_V=120.0 * LBF_TO_N, intercept_N=-300.0 * LBF_TO_N,
         minimum_voltage_V=0.0, maximum_voltage_V=5.0,
         source="nominal", nominal_spec=profile_spec(),
+        simulated=simulated,
     )
 
 

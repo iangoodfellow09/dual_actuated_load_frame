@@ -2,22 +2,28 @@
 #include <stdint.h>
 namespace loadframe {
 constexpr char FIRMWARE_NAME[] = "DUAL_ACTUATOR_LOAD_FRAME";
-constexpr char FIRMWARE_VERSION[] = "0.5.0";
+constexpr char FIRMWARE_VERSION[] = "0.5.1";
 constexpr uint32_t SERIAL_BAUD_RATE = 115200;
 // Implemented profile, awaiting physical timing/accuracy qualification.
 constexpr uint16_t SAMPLE_RATE_HZ = 100;
 constexpr uint16_t MAX_SAMPLE_RATE_HZ = 500;
+// Combined two-axis motion/recording qualified at 250 Hz on the real Mega.
+// 500 Hz remains available for stationary monitoring; reject motion before
+// starting rather than knowingly overloading the acquisition/transmit path.
+constexpr uint16_t MAX_MOTION_SAMPLE_RATE_HZ = 250;
 inline bool supportedSampleRate(uint16_t rate) {
     return rate == 100 || rate == 200 || rate == 250 || rate == 500;
 }
 constexpr uint32_t MAX_STEP_SPS = 5000;
 // Leave main-loop/ADC service time on the 16 MHz AVR while both axes are moving.
-constexpr uint32_t PULSE_TIMER_HZ = 10000;
+constexpr uint32_t PULSE_TIMER_HZ = 5000;
 constexpr uint32_t PULSE_TICK_US = 1000000UL / PULSE_TIMER_HZ;
+constexpr uint8_t STEP_HIGH_US = 5;  // DM542T minimum high time is 2.5 us.
 constexpr uint16_t PLANNER_LEASE_TICKS = 50000UL / PULSE_TICK_US;
-static_assert(MAX_STEP_SPS <= PULSE_TIMER_HZ / 2, "Allow a full low tick between STEP pulses");
-constexpr uint32_t VELOCITY_UPDATE_US = 1000;
-constexpr uint32_t TRAJECTORY_UPDATE_US = 2000;
+static_assert(MAX_STEP_SPS <= PULSE_TIMER_HZ, "At most one STEP edge per timer tick");
+static_assert(STEP_HIGH_US < PULSE_TICK_US / 2, "Retain a long low interval between pulses");
+constexpr uint32_t VELOCITY_UPDATE_US = 4000;
+constexpr uint32_t TRAJECTORY_UPDATE_US = 4000;
 constexpr uint32_t HEARTBEAT_TIMEOUT_US = 500000;
 constexpr uint32_t SAMPLE_STALE_US = 50000;
 constexpr uint16_t MAX_JOG_LEASE_MS = 250;

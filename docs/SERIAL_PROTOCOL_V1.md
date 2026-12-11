@@ -1,6 +1,6 @@
 # Load frame serial protocol v1
 
-Implementation contract for firmware **0.5.0**, Arduino Mega 2560. This supersedes
+Implementation contract for firmware **0.5.1**, Arduino Mega 2560. This supersedes
 the design draft. The operator uses the GUI; the protocol is a developer and
 commissioning interface. Two-channel profiles are **100, 200, 250 and 500 Hz per channel**.
 Higher profiles remain experimental pending physical qualification.
@@ -201,7 +201,7 @@ axis2_target_steps, state_at_trigger, quality_flags
 ```
 
 This becomes 55 wire bytes including COBS and delimiter, or 5,500 B/s at 100 Hz before compression. Higher rate profiles use the lossless DATA_DELTA format below; 500 Hz fits the existing 115200-baud transport.
-Acquisition time is a 64-bit device microsecond timeline with 100 µs timer
+Acquisition time is a 64-bit device microsecond timeline with 200 µs timer
 resolution. The record snapshots motion at the A0 trigger; A1 follows the first
 conversion. Interchannel skew and real-clock accuracy must be measured on the
 fixture. Do not describe the channels as simultaneous.
@@ -224,7 +224,7 @@ machine bounds `1024`; operator electronic Stop All `2048`.
 
 ## Start, stop, and data integrity
 
-Configure mechanics and establish physical references while disabled. Start
+Configure mechanics and establish physical references while stationary. Firmware 0.5.1 preserves existing driver holding during these commands. Start
 monitor acquisition to obtain real sensor readings. Upload both force
 calibrations and untared limits. Validate/configure the recipe. ENABLE if not
 already enabled; complete a visible bounded MOVE approach to each enabled
@@ -249,7 +249,7 @@ must leave the run incomplete.
 Local protection includes 500 ms healthy-host deadline while enabled, 50 ms
 fresh-sample deadline during manual/armed/running motion, jog lease expiry,
 50 ms planner lease in the pulse ISR, and a 250 ms hardware watchdog. Timer 3
-services pulses at nominal 10 kHz; Timer 5 triggers acquisition at the selected scan rate.
+services pulses at nominal 5 kHz; Timer 5 triggers acquisition at the selected scan rate.
 Contact/pulse/timing latencies require physical measurement before loaded use.
 
 ## Verification
@@ -263,7 +263,7 @@ accuracy or 24-hour endurance.
 Firmware 0.5.0 RUN_STARTED appends `<ff>`: the two actual initial net forces N used by the force ramps. Legacy events omit these. New force faults are tracking error `4096` and bounded force travel `8192`.
 
 DATA_BATCH (7) remains decodable as 1–4 concatenated unchanged 39-byte records.
-Production firmware uses DATA_DELTA (8) for the 200/250/500 Hz profiles:
+Production firmware 0.5.1 uses DATA_DELTA (8) at every acquisition rate:
 
 - One unsigned count byte (1–12), followed by one full 39-byte DATA record.
 - Each subsequent record is `<HHbbbbBBH>`: both original raw ADC counts, signed
@@ -274,9 +274,9 @@ Production firmware uses DATA_DELTA (8) for the 200/250/500 Hz profiles:
   difference exceeds signed 8-bit range, or a timestamp cannot be represented
   exactly, flush the existing batch and begin a new full record. No acquired
   field is rounded, dropped, averaged or interpolated.
-- Firmware groups up to four scans at 200/250 Hz, or eight at 500 Hz. A full
+- Firmware groups up to two scans at 100 Hz, four at 200/250 Hz, or twelve at 500 Hz. A full
   eight-scan packet uses 124 payload bytes (about 140 wire bytes): approximately
-  8.75 kB/s at 500 Hz, with capacity left for commands/status. Final partial
+  7.84 kB/s at 500 Hz, with capacity left for commands/status. Final partial
   batches flush on acquisition stop. Raw per-scan force protection is evaluated
   before packet grouping, with no batching delay in the local protection path.
 
@@ -284,3 +284,28 @@ The receiver validates lengths/time advance and reconstructs the exact original
 sample schema before calibration, filtering and CSV recording. Capture timestamps
 retain the original 100 microsecond device clock resolution. Higher rates remain
 subject to actual-frame timing and data-quality qualification.
+
+### Stationary holding support (0.5.1)
+
+Capability flag `0x800` indicates that SET_AXIS and REFERENCE accept stationary,
+fault-free operation with drivers energized. SET_AXIS still clears the affected
+reference and invalidates the recipe. REFERENCE changes only its counter/reference,
+without emitting STEP pulses or changing the driver-enable state.
+
+`CLEAR_REFERENCES` opcode **18**, empty body, is accepted only while stationary
+and outside MANUAL/ARMED/RUNNING/STOPPING. It invalidates both references and the
+recipe, inhibits pulses, and preserves driver holding. It is also accepted in
+a stationary latched-fault state. RESET_FAULT never restores references or motion.
+DISABLE remains an explicit torque-release command that clears both references.
+
+Trajectory and velocity planning run at 250 Hz; STEP service is 5 kHz with completed 5 µs pulses and a 5,000 pulse/s ceiling and
+force feedback remains 100 Hz. The trajectory feed-forward velocity is refreshed
+with its position target. Sub-second phase arithmetic uses bounded floats with
+absolute whole-second Q32 phase, avoiding accumulated phase integration error
+and expensive 64-bit divisions in the normal 24-hour path.
+
+Capability flag `0x1000` limits MOVE, JOG and ARM to acquisition rates at or
+below 250 Hz. The 500 Hz profile remains available for stationary acquisition.
+The real Mega completed two-axis 100/250 Hz trajectory checks with no gaps or
+overruns; 500 Hz combined motion/DAQ produced transmit overflow and is blocked
+before motion rather than treated as a working test profile.

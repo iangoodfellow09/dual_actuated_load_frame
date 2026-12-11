@@ -53,7 +53,7 @@ private:
     Calibration calibration_[2];
     Recipe recipe_;
     PulseAxis pulse_[2];
-    float velocity_[2], manualSpeed_[2];
+    float velocity_[2], manualSpeed_[2], trajectoryFeedForward_[2];
     uint64_t jogExpiry_[2];
     bool jogging_[2];
     int32_t displayZero_[2];

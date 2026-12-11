@@ -43,6 +43,7 @@ def operator(tmp_path):
         playwright.expect(page.locator('#load-warning')).to_be_hidden()
         # Legacy waveform regressions choose their mode explicitly; new workflow
         # tests below select the specimen-relative behavior they exercise.
+        page.get_by_role('button', name='2. Test setup', exact=True).click()
         page.locator('#test-control-mode').select_option('position_sine')
         try:
             yield page, coordinator, tmp_path
@@ -82,7 +83,7 @@ def capture_virtual_window(page, coordinator, button_id):
 
 def test_guided_displacement_and_separate_reference_cards(operator):
     page,c,_=operator
-    page.get_by_role('button',name='Test setup',exact=True).click()
+    page.get_by_role('button',name='2. Test setup',exact=True).click()
     page.locator('#test-control-mode').select_option('displacement_once')
     page.locator('#one-time-delay').fill('0')
     page.locator('#test-distance-1').fill('0.2')
@@ -101,14 +102,14 @@ def test_guided_displacement_and_separate_reference_cards(operator):
     assert c.phase=='Complete',c.error
     assert c.logger.manifest['recipe']['control_mode']=='displacement_once'
     assert c.logger.manifest['test_setup']['axes'][0]['specimen_zero']['simulated']
-    page.get_by_role('button',name='Test setup',exact=True).click()
+    page.get_by_role('button',name='2. Test setup',exact=True).click()
     playwright.expect(page.locator('#readiness')).to_contain_text('return to specimen zero')
     playwright.expect(page.locator('#start-test')).to_be_disabled()
 
 
 def test_load_cycle_targets_and_high_daq_profiles_are_explicit(operator):
     page,c,_=operator
-    page.get_by_role('button',name='Test setup',exact=True).click()
+    page.get_by_role('button',name='2. Test setup',exact=True).click()
     page.locator('#test-control-mode').select_option('force_cycle')
     playwright.expect(page.locator('#test-criterion-note')).to_contain_text('feedback runs on the Mega')
     page.locator('#test-force-low-1').fill('-10')
@@ -134,12 +135,12 @@ def test_nominal_defaults_signed_readings_and_global_untared_warning(operator):
     c.device.set_load(2, -210)
     playwright.expect(page.locator('#load-warning')).to_contain_text('OVER 200 lbf')
     playwright.expect(page.locator('#load-warning')).to_contain_text('tension')
-    page.get_by_role('button', name='Position actuators', exact=True).click()
+    page.get_by_role('button', name='2. Test setup', exact=True).click()
     playwright.expect(page.locator('#position-force-lbf-1')).to_contain_text('compression · nominal')
     page.locator('.tare-cell[data-channel="1"]').click()
     playwright.expect(page.locator('#position-force-lbf-1')).to_contain_text('0.00 lbf')
     playwright.expect(page.locator('#load-warning')).to_contain_text('Load cell 1')
-    page.get_by_role('button', name='Calibrate load cells', exact=True).click()
+    page.get_by_role('button', name='Settings', exact=True).click(); page.locator('#load-cell-settings > summary').click()
     playwright.expect(page.locator('#cal-active')).to_contain_text('not independently verified')
     page.get_by_text('View nominal voltage / force reference table', exact=True).click()
     assert page.locator('#nominal-reference-rows tr').count() == 21
@@ -161,7 +162,7 @@ def test_filter_labels_raw_switch_and_calibration_evidence(operator):
     playwright.expect(page.locator('#filter-label')).to_contain_text('RAW')
     page.locator('#force-signal-view').select_option('both')
     playwright.expect(page.locator('#force-view-explanation')).to_contain_text('dashed: raw')
-    page.get_by_role('button', name='Calibrate load cells', exact=True).click()
+    page.get_by_role('button', name='Settings', exact=True).click(); page.locator('#load-cell-settings > summary').click()
     page.locator('#cal-begin').click()
     page.locator('#cal-window').fill('0.5')
     page.locator('#cal-unit').select_option('N')
@@ -183,7 +184,7 @@ def test_filter_labels_raw_switch_and_calibration_evidence(operator):
 def test_clear_tares_and_restore_defaults_have_visible_state_and_backup(operator):
     page, c, _ = operator
     c.tares_N = [4, -5]
-    page.get_by_role('button', name='Calibrate load cells', exact=True).click()
+    page.get_by_role('button', name='Settings', exact=True).click(); page.locator('#load-cell-settings > summary').click()
     page.locator('#cal-clear-tares').click()
     playwright.expect(page.locator('#cal-conversion-summary')).to_contain_text('tare 0.000 lbf')
     assert c.tares_N == [0, 0]
@@ -204,7 +205,7 @@ def test_preview_positioning_zero_and_electronic_stop(operator):
     page.locator("#sync-mode").select_option("independent")
     assert page.locator("#axis-2-frequency").is_enabled()
     page.locator("#axis-1-center").fill("0.3")
-    page.get_by_role("button", name="Position actuators", exact=True).click()
+    page.get_by_role("button", name="1. Prepare frame", exact=True).click()
     button = page.locator('.jog[data-axis="1"][data-direction="1"]')
     button.dispatch_event("pointerdown", {"pointerId": 1, "button": 0})
     page.wait_for_timeout(450)
@@ -221,7 +222,7 @@ def test_preview_positioning_zero_and_electronic_stop(operator):
     playwright.expect(page.locator("#stop-dialog")).to_be_visible()
     assert coordinator.device.status["state"] == "FAULT"
     page.locator("#close-stop-dialog").click()
-    page.get_by_role("button", name="Machine setup", exact=True).click()
+    page.get_by_role("button", name="1. Prepare frame", exact=True).click()
     page.locator("#reset-fault").click()
     page.wait_for_timeout(200)
     assert coordinator.device.status["state"] in {"IDLE", "DISARMED"}
@@ -230,7 +231,7 @@ def test_preview_positioning_zero_and_electronic_stop(operator):
 def test_both_calibration_wizards_run_csv_and_export(operator):
     """Calibrate both cells by applied weights, run, and export entirely via controls."""
     page, coordinator, _ = operator
-    page.get_by_role("button", name="Calibrate load cells", exact=True).click()
+    page.get_by_role("button", name="Settings", exact=True).click(); page.locator("#load-cell-settings > summary").click()
     for channel in (1, 2):
         page.locator("#cal-channel").select_option(str(channel))
         page.locator("#cal-sensor").fill(f"SIMULATED FUTEK {channel}")
@@ -253,7 +254,7 @@ def test_both_calibration_wizards_run_csv_and_export(operator):
         page.locator("#cal-save").click()
         page.wait_for_timeout(150)
         assert coordinator.calibrations[channel - 1].calibration_id
-    page.get_by_role("button", name="Test setup", exact=True).click()
+    page.get_by_role("button", name="2. Test setup", exact=True).click()
     page.locator("#specimen").fill("GUI calibration and CSV acceptance")
     page.locator("#duration-value").fill("2")
     page.locator("#axis-1-amplitude").fill("0.2")
@@ -298,6 +299,6 @@ def test_layout_has_no_horizontal_overflow(operator, width):
     """All primary operator views remain reachable at narrow and desktop widths."""
     page, _, _ = operator
     page.set_viewport_size({"width": width, "height": 1000})
-    for label in ("Test setup", "Position actuators", "Calibrate load cells", "Live test", "Results", "Machine setup"):
+    for label in ("2. Test setup", "1. Prepare frame", "Live test", "Results", "Settings"):
         page.get_by_role("button", name=label, exact=True).click()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, label)

@@ -209,7 +209,7 @@ def test_missing_calibration_does_not_claim_an_overloaded_frame(coordinator):
         sensors = next(item for item in coordinator.readiness() if item["code"] == "sensors")
         assert not sensors["ready"]
         assert sensors["reason"] == "calibration"
-        assert "Calibrate" in sensors["message"]
+        assert "default calibration" in sensors["message"]
         assert "outside" not in sensors["message"]
         checks = coordinator.manual_readiness(1)
         assert next(item for item in checks if item["code"] == "sensors")["detail_of"] == "calibration"

@@ -59,6 +59,7 @@
     text('current-acquisition-rate', `Live acquisition: ${machine?.machine?.rate_hz ?? '—'} Hz per cell · next test: ${rate} Hz.`);
     disabled($('apply-acquisition-rate'), !activity().connected || activity().moving || !!machine?.capture?.active || machine?.machine?.rate_hz === rate);
     text('acquisition-profile-note', `${rate.toLocaleString()} scans/s per channel = ${(2 * rate).toLocaleString()} voltage readings/s total. ${rate > 100 ? 'Experimental on this frame: check recorded scan gaps, overruns and timing before relying on this profile. ' : ''}Display refresh and the 25 Hz display filter do not reduce the saved raw sample rate. A0 and A1 are sampled sequentially.`);
+    if (rate > (machine?.capabilities?.maximum_motion_rate_hz ?? 500)) text('acquisition-profile-note', '500 Hz is available for stationary live readings. Choose 100, 200 or 250 Hz for a moving test. The real Mega could not sustain 500 Hz acquisition with trajectory generation; motion is blocked before startup at this rate.');
   }
   function problems() {
     const result = [];
@@ -111,7 +112,7 @@
         const pulses = Math.round(a.target_mm * config(i).steps_per_mm);
         return `A${i+1}: ${$(`test-direction-${i+1}`).value} ${compact(Math.abs(a.target_mm))} mm (${pulses} pulses; attainable ${compact(Math.abs(pulses/config(i).steps_per_mm))} mm), from machine ${compact(a.center_mm)} to ${compact(a.center_mm+a.target_mm)} mm`;
       });
-      text('start-summary', `${r.control_mode === 'force_cycle' ? 'Load cycling' : r.control_mode === 'displacement_once' ? 'One-time displacement, then hold' : 'Displacement cycling'} · ${lines.join(' · ')}. ${clock(r.duration_s)} recording at ${r.rate_hz} Hz per cell. Start requires specimen zero; no retract or approach is added. Force stops use raw calibrated force before tare. Raw and filtered CSV data are saved together.`);
+      text('start-summary', `${r.control_mode === 'force_cycle' ? 'Load cycling' : r.control_mode === 'displacement_once' ? 'One-time displacement, then hold' : 'Displacement cycling'} · ${lines.join(' · ')}. ${clock(r.duration_s)} recording at ${r.rate_hz} Hz per cell. Start requires specimen zero; no retract or approach is added. Force stops use the active raw conversion before tare. ${machine?.calibrations?.some(c=>c?.source==='nominal') ? 'Default calibration: nominal / unverified force. ' : ''}Raw and filtered CSV data are saved together.`);
     } catch (_) { text('start-summary', 'Complete the highlighted settings.'); }
   }
   function explain(r) {
@@ -166,10 +167,10 @@
       const coords=document.createElement('p');coords.className='small muted';coords.textContent=a.specimen_zero?`Specimen zero at ${(a.specimen_zero.position_steps/(config(i).steps_per_mm||400)).toFixed(3)} machine mm. Extension moves ${a.observation?.extends || 'unverified'}.`:'Confirm both retracted origins before positioning at the specimen.';card.append(coords);
       for(const [action,title] of [['direction','Verify direction / scale'],['machine_zero','Confirm fully retracted zero'],['specimen_zero','Set specimen contact zero']]) {
         const button=document.createElement('button');button.className='secondary';button.id=`${action}-${n}`;button.textContent=title;
-        button.disabled=!state.connected||state.moving||(action!=='direction'&&!!machine?.manual_steps?.enabled)||(action==='machine_zero'&&(!a.direction_scale_verified||!!machine?.machine?.enabled))||(action==='specimen_zero'&&!a.machine_zero);
+        button.disabled=!state.connected||state.moving||(action!=='direction'&&!!machine?.manual_steps?.enabled)||(action==='machine_zero'&&!a.direction_scale_verified)||(action==='specimen_zero'&&!a.machine_zero);
         button.addEventListener('click',safeAction(async()=>{
           if(action==='direction'){showPage('settings');$(`verify-axis-${n}`).scrollIntoView({block:'center',behavior:'smooth'});return;}
-          const message=action==='machine_zero'?'Confirm this actuator is physically fully retracted and the specimen is released. Position BOTH actuators first, then confirm each origin with motor holding disabled. This records machine 0 mm and does not move anything.':'Confirm this actuator is at its own specimen attachment/contact position. This records its test zero without changing machine zero or travel limits. It does not tare force.';
+          const message=action==='machine_zero'?'Confirm this actuator is physically fully retracted and the specimen is released. Motor holding stays enabled so gravity cannot release the actuator during this step. This records machine 0 mm and does not command movement.':'Confirm this actuator is at its own specimen attachment/contact position. This records its test zero without changing machine zero or travel limits. It does not tare force.';
           if(!await confirmAction(title+'?',message,'Confirm observed position'))return;
           await command(action,{axis:n,confirmed:true,fully_retracted:true,specimen_released:true,contact_confirmed:true},title+' saved.');updatePreview();
         }));card.append(button);
@@ -184,7 +185,7 @@
   for(const n of [1,2]) $(`verify-save-${n}`).addEventListener('click',safeAction(async()=>{
     await command('confirm_axis_setup',{axis:n,confirmed:true,positive_is_extension:$(`verify-direction-${n}`).checked,scale_measured:$(`verify-scale-${n}`).checked,extends:$(`verify-orientation-${n}`).value,force_polarity:Number($(`verify-force-${n}`).value)},`Actuator ${n} observed setup saved. Complete any outstanding reference steps in Test setup.`);
   }));
-  $('invalidate-positions').addEventListener('click',safeAction(async()=>{if(await confirmAction('Invalidate position references?','Use this after external E-stop/power interruption, suspected stall, manual displacement or uncertain motion. Motor holding is disabled and both machine/specimen references are cleared.','Invalidate both references'))await command('invalidate_positions',{},'Position references invalidated. Re-establish both retracted zeros.');}));
+  $('invalidate-positions').addEventListener('click',safeAction(async()=>{if(await confirmAction('Invalidate position references?','Use this after external E-stop/power interruption, suspected stall, manual displacement or uncertain motion. Both machine/specimen references are cleared and motion is inhibited; existing motor holding is preserved.','Invalidate both references'))await command('invalidate_positions',{},'Position references invalidated. Reset the stop, then re-establish both retracted zeros with holding enabled.');}));
   $('one-time-delay').addEventListener('input',()=>{recipeDirty=true;updatePreview();});
   $('apply-acquisition-rate').addEventListener('click',safeAction(async()=>{
     await command('set_acquisition_rate',{rate_hz:Number($('sample-rate').value)},'Live acquisition rate applied. Both raw channels remain available; no movement was requested.');
