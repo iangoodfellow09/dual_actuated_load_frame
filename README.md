@@ -10,11 +10,14 @@ motion preview, weight-based calibration, automatic recording, and CSV export.
 Open **Load Frame** from the desktop or application menu. No terminal, Arduino
 IDE, serial monitor, or separately launched service is needed for normal use.
 
-For another Ubuntu/Debian computer, use the portable Linux transfer package and
-the [Linux transfer instructions](docs/LINUX_TRANSFER.md). It opens the same
-controls, live plots and recording workflow in one dedicated browser window,
-without requiring LabVIEW on the recipient machine. Run `bash install_linux.sh`
-once in the extracted package to install the desktop shortcut.
+**Installing from GitHub on Ubuntu?** Follow the
+[Ubuntu download and installation guide](UBUNTU_INSTALL.md) beside this README.
+It covers downloading the source ZIP, one-time setup, USB permissions, connecting
+the Mega, and finding CSV results. The portable installation opens the same
+controls, live plots and recording workflow without requiring LabVIEW. After
+setup, use the **Load Frame** desktop icon. For a prepared package containing
+saved settings for the same frame, see the
+[Linux transfer instructions](docs/LINUX_TRANSFER.md).
 
 Choose **Simulation** in Machine Setup to exercise the complete workflow without
 hardware. Simulation is prominently labeled and cannot supply a real-machine
@@ -70,9 +73,11 @@ conditioned voltage inputs are **A0 (cell 1)** and **A1 (cell 2)**, with signal
 return to **GND** according to the conditioner wiring. The linked upload guide
 includes the full procedure and the implemented interlock pins.
 
-## Installation and developer validation
+## Native LabVIEW installation and developer validation
 
-These are technician steps, not the routine operator workflow. This checkout
+For portable Ubuntu installation, use [the guide above](UBUNTU_INSTALL.md).
+The following are technician steps for native LabVIEW and developer validation,
+not the routine operator workflow. This checkout
 uses Python 3.10+, pyserial, and the installed LabVIEW 2026 Linux runtime/development
 environment. A standalone native build is preferred; the launcher can open the
 run-on-open VI in the development environment as a fallback.
